@@ -27,11 +27,24 @@
             text-align: center;
             flex: 1;
         }
-        /* Styles for the Connect to Google Drive Button */
         #gdrive-btn-container {
             position: absolute;
             right: 15px;
         }
+        @media (max-width: 800px) {
+            /* on narrow screens like phones, the GDrive button is positioned below the Practice Roulette h1 */
+            header {
+                flex-direction: column;
+                padding-bottom: 12px;
+            }
+            h1 {
+                padding-bottom: 8px;
+            }
+            #gdrive-btn-container {
+                position: static;
+            }
+        }
+        /* Styles for the Connect to Google Drive Button */
         #gdriveBtn {
             background-color: rgba(255, 255, 255, 0.15);
             color: white;
@@ -130,7 +143,7 @@
             flex-grow: 1;
         }
         #exportBtn {
-            margin-left: auto; /* Pushes it to the right */
+            margin-left: 10px; /* Pushes it to the right */
         }
         .actions button {
             background-color: #3498db;
