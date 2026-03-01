@@ -5,20 +5,74 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Practice Roulette</title>
     <link rel="shortcut icon" type="image/png" href="images/favicon-512.png">
+    <script src="https://accounts.google.com/gsi/client" defer onload="initGoogleDrive()"></script>
     <style>
+        /* top level body and header styles */
         body {
             font-family: 'Helvetica Neue', sans-serif;
             background-color: #f7f7f7;
             margin: 0;
             padding: 0;
         }
-        h1 {
+        header {
             background-color: #4caf50;
+            display: flex;
+            align-items: center;
+            position: relative;
+        }
+        h1 {
             color: white;
             padding: 20px;
             margin: 0;
             text-align: center;
+            flex: 1;
         }
+        #gdrive-btn-container {
+            position: absolute;
+            right: 15px;
+        }
+        @media (max-width: 800px) {
+            /* on narrow screens like phones, the GDrive button is positioned below the Practice Roulette h1 */
+            header {
+                flex-direction: column;
+                padding-bottom: 12px;
+            }
+            h1 {
+                padding-bottom: 8px;
+            }
+            #gdrive-btn-container {
+                position: static;
+            }
+        }
+        /* Styles for the Connect to Google Drive Button */
+        #gdriveBtn {
+            background-color: rgba(255, 255, 255, 0.15);
+            color: white;
+            border: 1px solid rgba(255, 255, 255, 0.55);
+            padding: 7px 12px;
+            font-size: 0.82em;
+            border-radius: 5px;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background-color 0.2s;
+        }
+        #gdriveBtn:hover:not(:disabled) {
+            background-color: rgba(255, 255, 255, 0.3);
+        }
+        #gdriveBtn.gdrive-connected {
+            background-color: white;
+            color: #444;
+            border-color: white;
+        }
+        #gdriveBtn.gdrive-connected:hover {
+            background-color: #f0f0f0;
+            color: #333;
+        }
+        #gdriveBtn.gdrive-loading {
+            opacity: 0.65;
+            cursor: default;
+        }
+        /* styles for the container of the song list */
         .container {
             width: 80%;
             margin: 20px auto;
@@ -89,7 +143,7 @@
             flex-grow: 1;
         }
         #exportBtn {
-            margin-left: auto; /* Pushes it to the right */
+            margin-left: 10px; /* Pushes it to the right */
         }
         .actions button {
             background-color: #3498db;
@@ -124,14 +178,20 @@
     </style>
 </head>
 <body>
-    <h1>Practice Roulette</h1>
+    <header>
+        <h1>Practice Roulette</h1>
+        <div id="gdrive-btn-container">
+            <!-- button for syncing song list to google drive - note the state/text of this button is overwritten in initGoogleDrive() -->
+            <button id="gdriveBtn" onclick="handleGDriveButtonClick()">Sync to Google Drive</button>
+        </div>
+    </header>
     <div class="container">
         <p class="instructions">
             Enter the names of songs you want to practice along with their practice priority (1-100).<br/>
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
         </p>
-        
+
         <table id="songTable">
             <thead>
                 <tr>
@@ -151,7 +211,7 @@
                 </tr>
             </tfoot>
         </table>
-        
+
         <div class="actions">
             <div class="actions-left">
                 <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
@@ -166,9 +226,362 @@
     <audio id="bellSound" src="media/bell-notification-933.wav" preload="auto"></audio>
 
     <script>
+        // Key names for some localStorage keys we use
+        const LOCAL_STORAGE_SONGS_KEY = "songs"; // stores the list of songs and priorities
+        const LOCAL_STORAGE_BROWSER_ID_KEY = "browserId"; // a unique ID for this browser, used to handle concurrent edit collisions
+        const LOCAL_STORAGE_SAVE_TIME_KEY = "saveTime"; // the last time songs were saved, in ISO Date String format
+        const LOCAL_STORAGE_GDRIVE_TOKEN_KEY = "gat"; // the actual GDrive access token
+        const LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY = "gdriveTokenExpiresAt"; // the time any previously retrieved GDrive access token will expire, in ISO Date String format
+        
+        // ── Google Drive Integration (GIS Implicit Flow) ─────────────────────
+
+        const GDRIVE_CLIENT_ID = '59410403128-mnv8oiulg6n64vpio6p5gfird2u4n51b.apps.googleusercontent.com';
+        const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+        const GDRIVE_FILE_NAME = 'songs.json';
+
+        const GDRIVE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 87.3 78" width="18" height="16" style="vertical-align:middle;margin-left:5px;">
+                <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
+                <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0-1.2 4.5h27.5z" fill="#00ac47"/>
+                <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
+                <path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>
+                <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
+                <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
+            </svg>`;
+
+        let gdriveTokenClient = null;
+        let isLoadingGDriveAccessToken = false;
+        let gdriveFileId = null;      // cached to avoid repeated Drive list calls - ID of where songs.json is saved
+        let isLoadingFromDrive = false; // state/guard field to prevent race condition while loading from drive
+
+        // GDrive connection state
+        const GDRIVE_CONNECTION_STATE_NOT_READY = 'not_ready';
+        const GDRIVE_CONNECTION_STATE_DISCONNECTED = 'disconnected';
+        const GDRIVE_CONNECTION_STATE_LOADING = 'loading';
+        const GDRIVE_CONNECTION_STATE_CONNECTED = 'connected'
+        const GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT = 'needs_reconnect';
+
+        function getGDriveConnectionState() {
+            if (gdriveTokenClient === null) {
+                return GDRIVE_CONNECTION_STATE_NOT_READY;
+            }
+            if (isLoadingGDriveAccessToken) {
+                return GDRIVE_CONNECTION_STATE_LOADING;
+            }
+            if (getGDriveAccessToken() === null) {
+                return GDRIVE_CONNECTION_STATE_DISCONNECTED;
+            }
+            // if here, it means we have an access token, we just need to check if it has expired or expires soon
+            const gdriveTokenExpiresAt = localStorage.getItem(LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY);
+            const tokenExpiredOrExpiresSoon = new Date(gdriveTokenExpiresAt) < new Date(Date.now() + 5000 /* 5 secs from now */);
+            if (!tokenExpiredOrExpiresSoon) {
+                // then we have a valid, unexpired token
+                return GDRIVE_CONNECTION_STATE_CONNECTED;
+            }
+            // if here it means either the token expires soon OR 
+            return GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT;
+        }
+
+        // Gets the GDrive access token from the local cache
+        // Note some argue against storing an access token in localStorage due to potential XSS vulnerabilities, but
+        // (a) this is generally bad advice, see https://pragmaticwebsecurity.com/articles/oauthoidc/localstorage-xss.htm,
+        // and (b) our token has very little access rights, only can access our app's config file
+        function getGDriveAccessToken() {
+            return localStorage.getItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY);
+        }
+
+        // initGoogleDrive is called with the Google OAuth GIS script finishes loading
+        function initGoogleDrive() {
+            gdriveTokenClient = google.accounts.oauth2.initTokenClient({
+                client_id: GDRIVE_CLIENT_ID,
+                scope: GDRIVE_SCOPE,
+                callback: handleGDriveToken,
+                error_callback: (reason) => {
+                    // this is called if the popup window is closed or couldn't be opened
+                    console.debug('Google OAuth popup problem:', reason);
+                    isLoadingGDriveAccessToken = false;
+                    updateGDriveButtonBasedOnConnectionState();
+                }
+            });
+
+            updateGDriveButtonBasedOnConnectionState();
+        }
+
+        function handleGDriveToken(response) {
+            isLoadingGDriveAccessToken = false;
+    
+            if (response.error) {
+                console.warn('Google Drive auth error:', response.error);
+                setGDriveDisconnected();
+                return;
+            }
+
+            localStorage.setItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY, response.access_token);
+            const gdriveTokenExpiresAt = new Date(Date.now() + (response.expires_in * 1000));
+            localStorage.setItem(LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY, gdriveTokenExpiresAt.toISOString());
+            updateGDriveButtonBasedOnConnectionState();
+            syncWithDriveAndRefreshUI();
+        }
+
+        function handleGDriveButtonClick() {
+            const gdriveConnectionState = getGDriveConnectionState();
+            switch (getGDriveConnectionState()) {
+                case GDRIVE_CONNECTION_STATE_NOT_READY:
+                    alert('Google Sign-In is not available. Please check your internet connection and try again.');
+                    break;
+                case GDRIVE_CONNECTION_STATE_LOADING:
+                    // normally this shouldn't happen, as when in the loading state the button should be disabled
+                    break;
+                case GDRIVE_CONNECTION_STATE_DISCONNECTED:
+                case GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT:
+                    // whether we're in fully disconnected state OR the "needs reconnect" state, clicking the
+                    // button should request another access token
+                    isLoadingGDriveAccessToken = true;
+                    updateGDriveButtonBasedOnConnectionState(); // should set the button to loading... state
+                    // using prompt: '' makes it so if the user has NOT previously granted access, the select account
+                    // picker is shown, otherwise if they have already granted access, no account picker is shown
+                    gdriveTokenClient.requestAccessToken({ prompt: '' });
+                    break;
+                case GDRIVE_CONNECTION_STATE_CONNECTED:
+                    if (confirm('Are you sure you want to stop syncing your songs list with your Google Drive account?')) {
+                        disconnectGDrive();
+                    }
+                    break;
+            }
+        }
+
+        function disconnectGDrive() {
+            const accessToken = getGDriveAccessToken();
+            if (accessToken) {
+                google.accounts.oauth2.revoke(accessToken, () => {
+                    console.log('Google Drive access revoked.');
+                });
+            }
+            setGDriveDisconnected();
+        }
+
+        function setGDriveDisconnected() {
+            gdriveFileId = null;
+            localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY)
+            localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY);
+            updateGDriveButtonBasedOnConnectionState();
+        }
+
+        function updateGDriveButtonBasedOnConnectionState() {
+            const btn = document.getElementById('gdriveBtn');
+            btn.className = '';
+            btn.disabled = false;
+            switch (getGDriveConnectionState()) {
+                case GDRIVE_CONNECTION_STATE_NOT_READY:
+                    btn.textContent = '';
+                    btn.classList.add('gdrive-loading'); // gdrive-loading class is fine to use here, still disabled
+                    btn.disabled = true;
+                    btn.title = '';
+                    break;
+                case GDRIVE_CONNECTION_STATE_LOADING:
+                    btn.textContent = 'Connecting...';
+                    btn.classList.add('gdrive-loading'); // gdrive-loading class is fine to use here, still disabled
+                    btn.disabled = true;
+                    btn.title = '';
+                    break;
+                case GDRIVE_CONNECTION_STATE_DISCONNECTED:
+                    // disconnected so clicking will connect
+                    btn.innerHTML = `Sync song list to${GDRIVE_ICON_SVG}`;
+                    btn.title = 'Click to connect to your Google Drive account to save songs across browsers.';
+                    break;
+                case GDRIVE_CONNECTION_STATE_CONNECTED:
+                    btn.innerHTML = `Syncing to${GDRIVE_ICON_SVG} - click to disconnect`;
+                    btn.classList.add('gdrive-connected');
+                    btn.title = 'Connected to Google Drive — click to disconnect';
+                    break;
+                case GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT:
+                    btn.innerHTML = `Reconnect to${GDRIVE_ICON_SVG} to keep syncing your song list`;
+                    btn.classList.add('gdrive-connected');
+                    btn.title = 'Click to reconnect to Google Drive';
+                    break;
+            }
+
+        }
+
+        // ── Drive API Calls ───────────────────────────────────────────────────
+
+        async function syncWithDriveAndRefreshUI() {
+            // this method is called only on handleGDriveToken - so when we connect to GDrive
+            // we need to decide if we use what's local or use what's in GDrive
+            try {
+                const {songs, browserId, saveTime} = await fetchSongDataFromDrive();
+                const localSongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONGS_KEY)) ?? [];;
+                const localBrowserId = getBrowserId();
+                const localSaveTime = localStorage.getItem(LOCAL_STORAGE_SAVE_TIME_KEY) ?? 0;
+
+                if (songs === null) {
+                    // No Drive file exists yet — if we have any localData, save that
+                    if (localSongs.length > 0) {
+                        console.debug('sync with drive: no previous data found in GDrive, so saving there');
+                        saveToDrive(localSongs, localBrowserId, localSaveTime);
+                    }
+                    return;
+                }
+
+                // we need to determine if the data from GDrive "wins", or if what we have locally "wins" 
+                let gdriveDataWins = true;
+                if (browserId === localBrowserId) {
+                    // then what was saved in GDrive was from this browser, so whatever has a later save time wins
+                    if (saveTime > localSaveTime)  {
+                        console.debug('sync with drive: GDrive data is later, so using that');
+                        gdriveDataWins = true;
+                    } else if (localSaveTime > saveTime) {
+                        // then what's local is later than what's in GDrive, so it wins
+                        console.debug('sync with drive: local data is later, so saving that to GDrive');
+                        gdriveDataWins = false;
+                    }
+                } else {
+                    // then the browser IDs do NOT match, so we need to decide who wins - the user may want to choose
+                    if (localSongs.length === 0) {
+                        console.debug('sync with drive: browser IDs do not match, but nothing local, so using GDrive data');
+                        gdriveDataWins = true;
+                    } else if (saveTime === localSaveTime && songs.length === localSongs.length) {
+                        // then we assume the data are actually the same, so we set gdriveDataWins = false here so
+                        // that our browserId will get saved up to GDrive
+                        console.debug('sync with drive: browser IDs do not match but data does, so saving our browserId to GDrive');
+                        gdriveDataWins = false;
+                    } else {
+                        // then different browser IDs AND different save times
+                        console.debug('sync with drive: browser IDs do not match and save times are different');
+                        gdriveDataWins = confirm("The song list from Google Drive differs from what you have recorded locally. Click 'OK' if you want to pull down the data from Google Drive, or 'Cancel' if you want to use the song list currently showing");    
+                    }
+                }
+
+                if (gdriveDataWins) {
+                    // then update the UI and what's in local storage from GDrive
+                    localStorage.setItem(LOCAL_STORAGE_SONGS_KEY, JSON.stringify(songs));
+                    localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
+                    // Rebuild the song table. Guard saveSongs() against triggering Drive
+                    // saves or partial localStorage writes while rows are being added.
+                    isLoadingFromDrive = true;
+                    const tableBody = document.querySelector('#songTable tbody');
+                    tableBody.innerHTML = '';
+
+                    if (songs.length === 0) {
+                        isLoadingFromDrive = false;
+                        addSongRow();
+                    } else {
+                        songs.forEach(song => addSongRow(song.name, song.priority, true));
+                        isLoadingFromDrive = false;
+                        toggleExportButtonDisabled(false);
+                    }
+                } else {
+                    // then what's in local storage wins, so update GDrive from that, if any
+                    if (localSaveTime) {
+                        saveToDrive(localSongs, localBrowserId, localSaveTime);
+                    }
+                }
+            } catch (e) {
+                console.warn('Failed to load from Google Drive:', e);
+                isLoadingFromDrive = false;
+            }
+        }
+
+        async function fetchSongDataFromDrive() {
+            const fileId = await findDriveFileId();
+            if (!fileId) return { songs: null, browserId: null, saveTime: null };
+
+            const response = await fetch(
+                `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+                { headers: { Authorization: `Bearer ${getGDriveAccessToken()}` } }
+            );
+            if (!response.ok) throw new Error(`Drive read failed: ${response.status}`);
+            return response.json();
+        }
+
+        async function findDriveFileId() {
+            if (gdriveFileId) return gdriveFileId;
+
+            const q = encodeURIComponent(`name='${GDRIVE_FILE_NAME}' and trashed=false`);
+            const response = await fetch(
+                `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)`,
+                { headers: { Authorization: `Bearer ${getGDriveAccessToken()}` } }
+            );
+            if (!response.ok) throw new Error(`Drive list failed: ${response.status}`);
+
+            const data = await response.json();
+            gdriveFileId = (data.files && data.files.length > 0) ? data.files[0].id : null;
+            return gdriveFileId;
+        }
+
+        async function saveToDrive(songs, browserId, saveTime) {
+            let accessToken = null;
+            switch (getGDriveConnectionState()) {
+                case GDRIVE_CONNECTION_STATE_NOT_READY:
+                case GDRIVE_CONNECTION_STATE_LOADING:
+                case GDRIVE_CONNECTION_STATE_DISCONNECTED:
+                    // no-op because we're not connected
+                    return;
+                case GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT:
+                    // then we need to request another access token, silently, before attempting to save
+                    // note the handleAccessToken callback will automatically call syncWithDriveAndRefreshUI,
+                    // so that should take care of saving up to GDrive any songs that have been saved in local
+                    // storage BUT that we don't save in this call right here
+                    console.debug('GDrive token expired, need to reconnect');
+                    isLoadingGDriveAccessToken = true;
+                    updateGDriveButtonBasedOnConnectionState();
+                    gdriveTokenClient.requestAccessToken({ prompt: '' });
+                    return;
+                case GDRIVE_CONNECTION_STATE_CONNECTED:
+                    accessToken = getGDriveAccessToken();
+                    break;
+            }
+
+            try {
+                // we save all of the songs, browserId and saveTime to Drive - this helps deal with consistency
+                const content = JSON.stringify({ songs, browserId, saveTime });
+                const fileId = await findDriveFileId();
+
+                if (fileId) {
+                    // Update the existing file's content.
+                    console.debug(`Updating GDrive file to save ${songs.length} songs`);
+                    const response = await fetch(
+                        `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
+                        {
+                            method: 'PATCH',
+                            headers: {
+                                Authorization: `Bearer ${accessToken}`,
+                                'Content-Type': 'application/json',
+                            },
+                            body: content,
+                        }
+                    );
+                    if (!response.ok) throw new Error(`Drive update failed: ${response.status}`);
+                } else {
+                    // Create a new file in the hidden appDataFolder.
+                    console.debug(`Saving new GDrive file to save ${songs.length} songs`);
+                    const metadata = { name: GDRIVE_FILE_NAME, parents: ['appDataFolder'] };
+                    const form = new FormData();
+                    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+                    form.append('media', new Blob([content], { type: 'application/json' }));
+
+                    const response = await fetch(
+                        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+                        {
+                            method: 'POST',
+                            headers: { Authorization: `Bearer ${accessToken}` },
+                            body: form,
+                        }
+                    );
+                    if (!response.ok) throw new Error(`Drive create failed: ${response.status}`);
+
+                    const data = await response.json();
+                    gdriveFileId = data.id;
+                }
+            } catch (e) {
+                console.warn('Failed to save to Google Drive:', e);
+            }
+        }
+
+        // ── App State ─────────────────────────────────────────────────────────
+
         let practiceTimer = null;
         let practiceEndTime = null;
-        let selectedSong = "";  
+        let selectedSong = "";
 
         window.onload = function() {
             const urlParams = new URLSearchParams(window.location.search);
@@ -178,14 +591,14 @@
                 try {
                     const decodedSongs = JSON.parse(decodeURIComponent(songsParam));
                     if (Array.isArray(decodedSongs)) {
-                        localStorage.setItem("songs", JSON.stringify(decodedSongs));
+                        localStorage.setItem(LOCAL_STORAGE_SONGS_KEY, JSON.stringify(decodedSongs));
                     }
                 } catch (e) {
                     console.warn("Invalid song list data in URL.");
                 }
             }
 
-            const savedSongs = JSON.parse(localStorage.getItem('songs')) || [];
+            const savedSongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONGS_KEY)) || [];
             if (savedSongs.length === 0) {
                 addSongRow();
                 toggleExportButtonDisabled(true);
@@ -194,6 +607,17 @@
                 toggleExportButtonDisabled(false);
             }
         };
+
+        function getBrowserId() {
+            // we store a unique ID for this browser in local storage - this is used to help deal with race conditions
+            // if a user is syncing to Google Drive from multiple browsers
+            let browserId = localStorage.getItem(LOCAL_STORAGE_BROWSER_ID_KEY);
+            if (!browserId) {
+                browserId = crypto.randomUUID();
+                localStorage.setItem(LOCAL_STORAGE_BROWSER_ID_KEY, browserId);
+            }
+            return browserId;
+        }
 
         function addSongRow(song = "", priority = 1, initialLoad = false) {
             const tableBody = document.querySelector("#songTable tbody");
@@ -213,7 +637,6 @@
             }
 
             tableBody.appendChild(row);
-            saveSongs();
         }
 
         function removeSongRow(button) {
@@ -239,7 +662,7 @@
             }
 
             selectedSong = weightedRandomChoice(songs);
-            document.getElementById("result").textContent = `You should practice: ${selectedSong}`;
+            document.getElementById("result").textContent = `You should practice "${selectedSong}"`;
         }
 
         function getRandomInt(maxExclusive) {
@@ -252,6 +675,10 @@
         }
 
         function saveSongs() {
+            // While rebuilding the table from Drive data, skip — we don't want partial
+            // saves to localStorage or spurious Drive writes during the load.
+            if (isLoadingFromDrive) return;
+
             const rows = document.querySelectorAll("#songTable tbody tr");
             const songs = [];
 
@@ -263,13 +690,25 @@
                 }
             });
 
-            localStorage.setItem('songs', JSON.stringify(songs));
-
+            console.debug(`Saving ${songs.length} songs to local storage`);
+            const saveTime = new Date().toISOString();
+            localStorage.setItem(LOCAL_STORAGE_SONGS_KEY, JSON.stringify(songs));
+            localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
             toggleExportButtonDisabled(songs.length === 0);
+
+            // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
+            saveToDrive(songs, getBrowserId(), saveTime);
         }
 
-        // Save songs on input change
-        document.querySelector("#songTable tbody").addEventListener('input', saveSongs);
+        // Save songs on input change, but only after there has been no changes for 4 seconds
+        // This prevents saving on every single keystroke, which is especially a problem that can
+        // cause race conditions when saving to Google Drive
+        let debounceId = null;
+        function saveSongsAfterDelay() {
+            clearTimeout(debounceId);
+            debounceId = setTimeout(saveSongs, 4000);
+        }
+        document.querySelector("#songTable tbody").addEventListener('input', saveSongsAfterDelay);
 
         function startPracticeTimer() {
             const minutesText = prompt("Enter the number of minutes to practice a song:");
@@ -306,7 +745,7 @@
             if (remainingTime > 0) {
                 const minutes = Math.floor(remainingTime / 60000);
                 const seconds = Math.floor((remainingTime % 60000) / 1000);
-                document.getElementById("result").textContent = `You should practice: ${selectedSong} for the next ${minutes > 0 ? `${minutes}:${seconds < 10 ? '0' : ''}${seconds} minutes` : `${seconds} seconds`}`;
+                document.getElementById("result").textContent = `You should practice "${selectedSong}" for the next ${minutes > 0 ? `${minutes}:${seconds < 10 ? '0' : ''}${seconds} minutes` : `${seconds} seconds`}`;
             }
         }
 
@@ -323,7 +762,7 @@
             const songs = localStorage.getItem("songs");
 
             const encodedSongs = encodeURIComponent(songs);
-            const mailtoLink = `mailto:?subject=Your saved song list from Practice Roulette&body=Open this link in a new browser window to transfer your song list:%0A%0Ahttps://adevine.github.io/practice-roulette/?songs=${encodedSongs}`;
+            const mailtoLink = `mailto:?subject=Your saved song list from Practice Roulette&body=Open this link in a new browser window to transfer your song list:%0A%0A${window.location.origin}${window.location.pathname}?songs=${encodedSongs}`;
 
             window.open(mailtoLink, "_blank");
         }
