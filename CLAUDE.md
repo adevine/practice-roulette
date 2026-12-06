@@ -36,8 +36,8 @@ Planned commits, each small and self-contained:
 1. DONE (47c2ff9): localStorage data model and migration, no visible UI change. Export keeps using a plain songs array (the current list).
 2. DONE (19792aa): Drive file format and migration. The sync logic compares list names and songs (ignoring list ids, which differ between browsers that migrated separately), and unrecognized Drive file contents are never overwritten.
 3. DONE (ada00ae): List selector dropdown plus "New list" button. Pending debounced edits are saved before switching lists, so they are never saved into the wrong list, and switching lists stops any running practice timer. List names are trimmed and duplicate names (ignoring case) are rejected. Lists are kept in creation order.
-4. DONE: Rename list, using the same name rules as new lists (shared promptForListName helper). Changing only the case of a list's own name is allowed.
-5. Delete list (confirm first, never delete the last list).
+4. DONE (b7b3f5d): Rename list, using the same name rules as new lists (shared promptForListName helper). Changing only the case of a list's own name is allowed.
+5. DONE: Delete list. Asks for confirmation first, and the Delete button is disabled when only one list is left. Edits still waiting for the delayed save in the deleted list are discarded, and the first remaining list is selected afterwards.
 6. Export only the current list (same `?songs=[...]` link format); on import, add the songs as a new list rather than overwriting.
 7. Later: move songs between lists.
 

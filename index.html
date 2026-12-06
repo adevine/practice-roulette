@@ -113,6 +113,12 @@
         .list-btn:hover {
             background-color: #2980b9;
         }
+        .list-controls button:disabled,
+        .list-controls button:disabled:hover {
+            background-color: #ccc;
+            color: #888;
+            cursor: not-allowed;
+        }
         table {
             width: 100%;
             border-collapse: collapse;
@@ -226,6 +232,8 @@
             </select>
             <button class="list-btn" onclick="renameCurrentList()">Rename</button>
             <button class="list-btn" onclick="createNewList()">New list</button>
+            <!-- note the delete button is disabled in renderListSelector() when there is only one list -->
+            <button id="deleteListBtn" class="delete-btn" onclick="deleteCurrentList()">Delete</button>
         </div>
 
         <table id="songTable">
@@ -699,6 +707,11 @@
                 // new Option() sets the text safely, so list names with characters like < or " display correctly
                 select.add(new Option(list.name, list.id, false, list.id === currentListId));
             });
+
+            // there must always be at least one list, so the only list can't be deleted
+            const deleteButton = document.getElementById("deleteListBtn");
+            deleteButton.disabled = songLists.length === 1;
+            deleteButton.title = deleteButton.disabled ? "You can't delete your only song list" : "";
         }
 
         // Shows the given list in the song table, and remembers it as the selected list in this browser
@@ -755,6 +768,25 @@
             currentList.name = name;
             persistSongLists();
             renderListSelector();
+        }
+
+        function deleteCurrentList() {
+            if (songLists.length === 1) {
+                // normally can't happen, as the delete button is disabled when there is only one list
+                return;
+            }
+            const currentList = getCurrentList();
+            const songCount = currentList.songs.length;
+            const songsText = songCount === 0 ? "" : ` and its ${songCount === 1 ? "1 song" : `${songCount} songs`}`;
+            if (!confirm(`Are you sure you want to delete the song list "${currentList.name}"${songsText}? This cannot be undone.`)) {
+                return;
+            }
+
+            // any edits still waiting to be saved belong to the list being deleted, so they are no longer needed
+            cancelPendingEdits();
+            songLists = songLists.filter(list => list !== currentList);
+            persistSongLists();
+            switchToList(songLists[0].id);
         }
 
         // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
@@ -876,8 +908,7 @@
             if (isLoadingFromDrive) return;
 
             // this saves everything in the table, so any delayed save that is still waiting is no longer needed
-            clearTimeout(debounceId);
-            debounceId = null;
+            cancelPendingEdits();
 
             const rows = document.querySelectorAll("#songTable tbody tr");
             const songs = [];
@@ -910,6 +941,12 @@
             if (debounceId !== null) {
                 saveSongs();
             }
+        }
+
+        // Discards any edits still waiting for the delayed save
+        function cancelPendingEdits() {
+            clearTimeout(debounceId);
+            debounceId = null;
         }
         document.querySelector("#songTable tbody").addEventListener('input', saveSongsAfterDelay);
 
