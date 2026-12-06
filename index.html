@@ -414,17 +414,15 @@
             // this method is called only on handleGDriveToken - so when we connect to GDrive
             // we need to decide if we use what's local or use what's in GDrive
             try {
-                const {songs, browserId, saveTime} = await fetchSongDataFromDrive();
-                // NOTE: for now GDrive still stores a single songs array, which is synced with the current list
-                const localSongs = getCurrentList().songs;
+                const {lists, browserId, saveTime} = await fetchSongDataFromDrive();
                 const localBrowserId = getBrowserId();
                 const localSaveTime = localStorage.getItem(LOCAL_STORAGE_SAVE_TIME_KEY) ?? 0;
 
-                if (songs === null) {
-                    // No Drive file exists yet — if we have any localData, save that
-                    if (localSongs.length > 0) {
+                if (lists === null) {
+                    // No Drive file exists yet - if we have any localData, save that
+                    if (hasLocalData()) {
                         console.debug('sync with drive: no previous data found in GDrive, so saving there');
-                        saveToDrive(localSongs, localBrowserId, localSaveTime);
+                        saveToDrive(songLists, localBrowserId, localSaveTime);
                     }
                     return;
                 }
@@ -443,10 +441,10 @@
                     }
                 } else {
                     // then the browser IDs do NOT match, so we need to decide who wins - the user may want to choose
-                    if (localSongs.length === 0) {
+                    if (!hasLocalData()) {
                         console.debug('sync with drive: browser IDs do not match, but nothing local, so using GDrive data');
                         gdriveDataWins = true;
-                    } else if (saveTime === localSaveTime && songs.length === localSongs.length) {
+                    } else if (saveTime === localSaveTime && songListsHaveSameContent(lists, songLists)) {
                         // then we assume the data are actually the same, so we set gdriveDataWins = false here so
                         // that our browserId will get saved up to GDrive
                         console.debug('sync with drive: browser IDs do not match but data does, so saving our browserId to GDrive');
@@ -454,24 +452,26 @@
                     } else {
                         // then different browser IDs AND different save times
                         console.debug('sync with drive: browser IDs do not match and save times are different');
-                        gdriveDataWins = confirm("The song list from Google Drive differs from what you have recorded locally. Click 'OK' if you want to pull down the data from Google Drive, or 'Cancel' if you want to use the song list currently showing");    
+                        gdriveDataWins = confirm("The song lists from Google Drive differ from what you have recorded locally. Click 'OK' if you want to pull down the data from Google Drive, or 'Cancel' if you want to use the song lists in this browser");
                     }
                 }
 
                 if (gdriveDataWins) {
-                    // then update the UI and what's in local storage from GDrive
-                    getCurrentList().songs = songs;
+                    // then replace all local lists with the ones from GDrive. The selected list may no longer
+                    // exist (e.g. list ids differ between browsers), in which case the first list is selected.
+                    songLists = lists;
+                    selectFirstListIfCurrentIsMissing();
                     saveSongListsToLocalStorage();
                     localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
                     // Rebuild the song table. Guard saveSongs() against triggering Drive
                     // saves or partial localStorage writes while rows are being added.
                     isLoadingFromDrive = true;
-                    renderSongTable(songs);
+                    renderSongTable(getCurrentList().songs);
                     isLoadingFromDrive = false;
                 } else {
                     // then what's in local storage wins, so update GDrive from that, if any
                     if (localSaveTime) {
-                        saveToDrive(localSongs, localBrowserId, localSaveTime);
+                        saveToDrive(songLists, localBrowserId, localSaveTime);
                     }
                 }
             } catch (e) {
@@ -480,16 +480,30 @@
             }
         }
 
+        // Returns { lists, browserId, saveTime } from the Drive file, where lists is null if there is no file yet.
+        // Files saved before multiple lists existed hold a single songs array, which is migrated into a
+        // "Default Song List".
         async function fetchSongDataFromDrive() {
             const fileId = await findDriveFileId();
-            if (!fileId) return { songs: null, browserId: null, saveTime: null };
+            if (!fileId) return { lists: null, browserId: null, saveTime: null };
 
             const response = await fetch(
                 `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
                 { headers: { Authorization: `Bearer ${getGDriveAccessToken()}` } }
             );
             if (!response.ok) throw new Error(`Drive read failed: ${response.status}`);
-            return response.json();
+
+            const data = await response.json();
+            if (Array.isArray(data.lists) && data.lists.length > 0) {
+                return { lists: data.lists, browserId: data.browserId, saveTime: data.saveTime };
+            }
+            if (Array.isArray(data.songs)) {
+                console.debug(`Migrating ${data.songs.length} legacy GDrive songs into "${DEFAULT_SONG_LIST_NAME}"`);
+                const lists = [createSongList(DEFAULT_SONG_LIST_NAME, data.songs)];
+                return { lists, browserId: data.browserId, saveTime: data.saveTime };
+            }
+            // throw rather than return null, so that we never overwrite a Drive file we don't understand
+            throw new Error('Unrecognized song data in Drive file');
         }
 
         async function findDriveFileId() {
@@ -507,7 +521,7 @@
             return gdriveFileId;
         }
 
-        async function saveToDrive(songs, browserId, saveTime) {
+        async function saveToDrive(lists, browserId, saveTime) {
             let accessToken = null;
             switch (getGDriveConnectionState()) {
                 case GDRIVE_CONNECTION_STATE_NOT_READY:
@@ -531,13 +545,13 @@
             }
 
             try {
-                // we save all of the songs, browserId and saveTime to Drive - this helps deal with consistency
-                const content = JSON.stringify({ songs, browserId, saveTime });
+                // we save all of the song lists, browserId and saveTime to Drive - this helps deal with consistency
+                const content = JSON.stringify({ lists, browserId, saveTime });
                 const fileId = await findDriveFileId();
 
                 if (fileId) {
                     // Update the existing file's content.
-                    console.debug(`Updating GDrive file to save ${songs.length} songs`);
+                    console.debug(`Updating GDrive file to save ${lists.length} song lists`);
                     const response = await fetch(
                         `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
                         {
@@ -552,7 +566,7 @@
                     if (!response.ok) throw new Error(`Drive update failed: ${response.status}`);
                 } else {
                     // Create a new file in the hidden appDataFolder.
-                    console.debug(`Saving new GDrive file to save ${songs.length} songs`);
+                    console.debug(`Saving new GDrive file to save ${lists.length} song lists`);
                     const metadata = { name: GDRIVE_FILE_NAME, parents: ['appDataFolder'] };
                     const form = new FormData();
                     form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
@@ -614,8 +628,12 @@
                 saveSongListsToLocalStorage();
             }
 
-            // fall back to the first list if nothing is selected yet, or the selected list no longer exists
             currentListId = localStorage.getItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY);
+            selectFirstListIfCurrentIsMissing();
+        }
+
+        // Falls back to the first list if nothing is selected yet, or the selected list no longer exists
+        function selectFirstListIfCurrentIsMissing() {
             if (!getCurrentList()) {
                 currentListId = songLists[0].id;
                 localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
@@ -624,6 +642,18 @@
 
         function saveSongListsToLocalStorage() {
             localStorage.setItem(LOCAL_STORAGE_SONG_LISTS_KEY, JSON.stringify(songLists));
+        }
+
+        // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
+        function hasLocalData() {
+            return songLists.length > 1 || songLists[0].songs.length > 0;
+        }
+
+        // Returns true if both sets of lists have the same names and songs. List ids are ignored, because the
+        // same list can have different ids in different browsers (e.g. when each migrated legacy data separately).
+        function songListsHaveSameContent(listsA, listsB) {
+            const content = lists => JSON.stringify(lists.map(list => ({ name: list.name, songs: list.songs })));
+            return content(listsA) === content(listsB);
         }
 
         // Replaces all rows in the song table with the given songs. If there are no songs, a single empty row is added.
@@ -750,7 +780,7 @@
             toggleExportButtonDisabled(songs.length === 0);
 
             // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
-            saveToDrive(songs, getBrowserId(), saveTime);
+            saveToDrive(songLists, getBrowserId(), saveTime);
         }
 
         // Save songs on input change, but only after there has been no changes for 4 seconds
