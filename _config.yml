@@ -1,0 +1,4 @@
+# Jekyll config for GitHub Pages. Files listed here are kept in the repo but not published to the site.
+exclude:
+    - CLAUDE.md
+    - README.md
