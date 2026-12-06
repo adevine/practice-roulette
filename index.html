@@ -224,6 +224,7 @@
             <select id="listSelect" onchange="switchToList(this.value)">
                 <!-- Options will be added dynamically here -->
             </select>
+            <button class="list-btn" onclick="renameCurrentList()">Rename</button>
             <button class="list-btn" onclick="createNewList()">New list</button>
         </div>
 
@@ -713,23 +714,47 @@
             renderSongTable(getCurrentList().songs);
         }
 
-        function createNewList() {
-            const name = prompt("Enter a name for the new song list:");
+        // Asks the user for a list name, and returns it trimmed, or null if they cancelled, left it blank, or chose a name
+        // another list already has (ignoring case). When renaming, pass the list being renamed: its current name is
+        // filled in, and it is not counted as a duplicate of itself (so e.g. changing only the case is allowed).
+        function promptForListName(message, listBeingRenamed = null) {
+            const name = prompt(message, listBeingRenamed ? listBeingRenamed.name : "");
             if (name === null || name.trim() === "") {
-                // user clicked cancel or left the name blank
-                return;
+                return null;
             }
             const trimmedName = name.trim();
-            if (songLists.some(list => list.name.toLowerCase() === trimmedName.toLowerCase())) {
+            const isDuplicate = songLists.some(list =>
+                list !== listBeingRenamed && list.name.toLowerCase() === trimmedName.toLowerCase());
+            if (isDuplicate) {
                 alert(`There is already a song list named "${trimmedName}".`);
+                return null;
+            }
+            return trimmedName;
+        }
+
+        function createNewList() {
+            const name = promptForListName("Enter a name for the new song list:");
+            if (name === null) {
                 return;
             }
 
             savePendingEdits();
-            const newList = createSongList(trimmedName);
+            const newList = createSongList(name);
             songLists.push(newList);
             persistSongLists();
             switchToList(newList.id);
+        }
+
+        function renameCurrentList() {
+            const currentList = getCurrentList();
+            const name = promptForListName("Enter a new name for this song list:", currentList);
+            if (name === null || name === currentList.name) {
+                return;
+            }
+
+            currentList.name = name;
+            persistSongLists();
+            renderListSelector();
         }
 
         // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
