@@ -33,8 +33,8 @@ Data shape:
 
 Planned commits, each small and self-contained:
 
-1. localStorage data model and migration, no visible UI change. Drive and export keep using a plain songs array (the current list).
-2. Drive file format and migration, and update the sync comparison logic (it currently compares song counts) to compare all lists.
+1. DONE (47c2ff9): localStorage data model and migration, no visible UI change. Export keeps using a plain songs array (the current list).
+2. DONE (19792aa): Drive file format and migration. The sync logic compares list names and songs (ignoring list ids, which differ between browsers that migrated separately), and unrecognized Drive file contents are never overwritten.
 3. List selector dropdown plus "New list" button. Flush any pending debounced save before switching lists, so edits are not saved into the wrong list.
 4. Rename list.
 5. Delete list (confirm first, never delete the last list).
