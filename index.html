@@ -231,7 +231,9 @@
 
     <script>
         // Key names for some localStorage keys we use
-        const LOCAL_STORAGE_SONGS_KEY = "songs"; // stores the list of songs and priorities
+        const LOCAL_STORAGE_LEGACY_SONGS_KEY = "songs"; // LEGACY: the single list of songs from before multiple lists existed, only read to migrate
+        const LOCAL_STORAGE_SONG_LISTS_KEY = "songLists"; // stores all song lists, each with an id, name and songs (name and priority)
+        const LOCAL_STORAGE_CURRENT_LIST_ID_KEY = "currentListId"; // the id of the list currently selected in this browser
         const LOCAL_STORAGE_BROWSER_ID_KEY = "browserId"; // a unique ID for this browser, used to handle concurrent edit collisions
         const LOCAL_STORAGE_SAVE_TIME_KEY = "saveTime"; // the last time songs were saved, in ISO Date String format
         const LOCAL_STORAGE_GDRIVE_TOKEN_KEY = "gat"; // the actual GDrive access token
@@ -413,7 +415,8 @@
             // we need to decide if we use what's local or use what's in GDrive
             try {
                 const {songs, browserId, saveTime} = await fetchSongDataFromDrive();
-                const localSongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONGS_KEY)) ?? [];;
+                // NOTE: for now GDrive still stores a single songs array, which is synced with the current list
+                const localSongs = getCurrentList().songs;
                 const localBrowserId = getBrowserId();
                 const localSaveTime = localStorage.getItem(LOCAL_STORAGE_SAVE_TIME_KEY) ?? 0;
 
@@ -457,22 +460,14 @@
 
                 if (gdriveDataWins) {
                     // then update the UI and what's in local storage from GDrive
-                    localStorage.setItem(LOCAL_STORAGE_SONGS_KEY, JSON.stringify(songs));
+                    getCurrentList().songs = songs;
+                    saveSongListsToLocalStorage();
                     localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
                     // Rebuild the song table. Guard saveSongs() against triggering Drive
                     // saves or partial localStorage writes while rows are being added.
                     isLoadingFromDrive = true;
-                    const tableBody = document.querySelector('#songTable tbody');
-                    tableBody.innerHTML = '';
-
-                    if (songs.length === 0) {
-                        isLoadingFromDrive = false;
-                        addSongRow();
-                    } else {
-                        songs.forEach(song => addSongRow(song.name, song.priority, true));
-                        isLoadingFromDrive = false;
-                        toggleExportButtonDisabled(false);
-                    }
+                    renderSongTable(songs);
+                    isLoadingFromDrive = false;
                 } else {
                     // then what's in local storage wins, so update GDrive from that, if any
                     if (localSaveTime) {
@@ -587,7 +582,66 @@
         let practiceEndTime = null;
         let selectedSong = "";
 
+        // ── Song Lists ────────────────────────────────────────────────────────
+
+        const DEFAULT_SONG_LIST_NAME = "Default Song List";
+
+        let songLists = [];      // all song lists, each { id, name, songs: [{ name, priority }] }
+        let currentListId = null; // id of the list currently shown in the song table
+
+        function createSongList(name, songs = []) {
+            return { id: crypto.randomUUID(), name, songs };
+        }
+
+        function getCurrentList() {
+            return songLists.find(list => list.id === currentListId);
+        }
+
+        // Loads songLists and currentListId from local storage. If there are no saved lists yet, any songs saved
+        // in the legacy single "songs" array are migrated into a new "Default Song List".
+        function loadSongListsFromLocalStorage() {
+            const savedLists = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONG_LISTS_KEY));
+            if (Array.isArray(savedLists) && savedLists.length > 0) {
+                songLists = savedLists;
+            } else {
+                const legacySongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_LEGACY_SONGS_KEY));
+                const songs = Array.isArray(legacySongs) ? legacySongs : [];
+                console.debug(`Migrating ${songs.length} legacy songs into "${DEFAULT_SONG_LIST_NAME}"`);
+                songLists = [createSongList(DEFAULT_SONG_LIST_NAME, songs)];
+                // save right away so the new list keeps the same id on future page loads. Note we deliberately do
+                // NOT update the save time, as the songs themselves have not changed. The legacy key is left in
+                // place for now for rollback safety.
+                saveSongListsToLocalStorage();
+            }
+
+            // fall back to the first list if nothing is selected yet, or the selected list no longer exists
+            currentListId = localStorage.getItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY);
+            if (!getCurrentList()) {
+                currentListId = songLists[0].id;
+                localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
+            }
+        }
+
+        function saveSongListsToLocalStorage() {
+            localStorage.setItem(LOCAL_STORAGE_SONG_LISTS_KEY, JSON.stringify(songLists));
+        }
+
+        // Replaces all rows in the song table with the given songs. If there are no songs, a single empty row is added.
+        function renderSongTable(songs) {
+            const tableBody = document.querySelector("#songTable tbody");
+            tableBody.innerHTML = "";
+            if (songs.length === 0) {
+                addSongRow();
+            } else {
+                songs.forEach(song => addSongRow(song.name, song.priority, true /* initial load */));
+            }
+            toggleExportButtonDisabled(songs.length === 0);
+        }
+
         window.onload = function() {
+            loadSongListsFromLocalStorage();
+
+            // a song list can be passed in the URL from the "Export list" email link, which replaces the current list
             const urlParams = new URLSearchParams(window.location.search);
             const songsParam = urlParams.get("songs");
 
@@ -595,21 +649,15 @@
                 try {
                     const decodedSongs = JSON.parse(decodeURIComponent(songsParam));
                     if (Array.isArray(decodedSongs)) {
-                        localStorage.setItem(LOCAL_STORAGE_SONGS_KEY, JSON.stringify(decodedSongs));
+                        getCurrentList().songs = decodedSongs;
+                        saveSongListsToLocalStorage();
                     }
                 } catch (e) {
                     console.warn("Invalid song list data in URL.");
                 }
             }
 
-            const savedSongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONGS_KEY)) || [];
-            if (savedSongs.length === 0) {
-                addSongRow();
-                toggleExportButtonDisabled(true);
-            } else {
-                savedSongs.forEach(song => addSongRow(song.name, song.priority, true /* initial load */));
-                toggleExportButtonDisabled(false);
-            }
+            renderSongTable(getCurrentList().songs);
         };
 
         function getBrowserId() {
@@ -696,7 +744,8 @@
 
             console.debug(`Saving ${songs.length} songs to local storage`);
             const saveTime = new Date().toISOString();
-            localStorage.setItem(LOCAL_STORAGE_SONGS_KEY, JSON.stringify(songs));
+            getCurrentList().songs = songs;
+            saveSongListsToLocalStorage();
             localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
             toggleExportButtonDisabled(songs.length === 0);
 
@@ -763,7 +812,8 @@
         }
 
         function exportSongList() {
-            const songs = localStorage.getItem("songs");
+            // only the current list is exported, as a plain array of songs, so older export links keep the same format
+            const songs = JSON.stringify(getCurrentList().songs);
 
             const encodedSongs = encodeURIComponent(songs);
             const mailtoLink = `mailto:?subject=Your saved song list from Practice Roulette&body=Open this link in a new browser window to transfer your song list:%0A%0A${window.location.origin}${window.location.pathname}?songs=${encodedSongs}`;
