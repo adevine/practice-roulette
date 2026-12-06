@@ -87,6 +87,32 @@
             margin-bottom: 20px;
             color: #333;
         }
+        /* styles for the song list selector row above the song table */
+        .list-controls {
+            display: flex;
+            flex-wrap: wrap; /* lets the buttons drop below the dropdown on narrow screens */
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .list-controls label {
+            font-weight: bold;
+            color: #333;
+        }
+        .list-controls select {
+            flex-grow: 1;
+            padding: 8px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-size: 1em;
+            background-color: white;
+        }
+        .list-btn {
+            background-color: #3498db;
+        }
+        .list-btn:hover {
+            background-color: #2980b9;
+        }
         table {
             width: 100%;
             border-collapse: collapse;
@@ -191,6 +217,15 @@
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
         </p>
+
+        <!-- song list selector: chooses which list is shown in the table below, or creates a new list -->
+        <div class="list-controls">
+            <label for="listSelect">Song list:</label>
+            <select id="listSelect" onchange="switchToList(this.value)">
+                <!-- Options will be added dynamically here -->
+            </select>
+            <button class="list-btn" onclick="createNewList()">New list</button>
+        </div>
 
         <table id="songTable">
             <thead>
@@ -466,6 +501,7 @@
                     // Rebuild the song table. Guard saveSongs() against triggering Drive
                     // saves or partial localStorage writes while rows are being added.
                     isLoadingFromDrive = true;
+                    renderListSelector();
                     renderSongTable(getCurrentList().songs);
                     isLoadingFromDrive = false;
                 } else {
@@ -644,6 +680,58 @@
             localStorage.setItem(LOCAL_STORAGE_SONG_LISTS_KEY, JSON.stringify(songLists));
         }
 
+        // Saves all song lists after any change to them: to local storage with a new save time, and to Google Drive
+        function persistSongLists() {
+            const saveTime = new Date().toISOString();
+            saveSongListsToLocalStorage();
+            localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
+
+            // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
+            saveToDrive(songLists, getBrowserId(), saveTime);
+        }
+
+        // Replaces the options in the song list dropdown with the current lists, and selects the current list
+        function renderListSelector() {
+            const select = document.getElementById("listSelect");
+            select.innerHTML = "";
+            songLists.forEach(list => {
+                // new Option() sets the text safely, so list names with characters like < or " display correctly
+                select.add(new Option(list.name, list.id, false, list.id === currentListId));
+            });
+        }
+
+        // Shows the given list in the song table, and remembers it as the selected list in this browser
+        function switchToList(listId) {
+            // any edits still waiting to be saved belong to the list we're switching away from, so save them first
+            savePendingEdits();
+            // a running practice timer (and any picked song shown) belongs to the old list, so stop it
+            stopPracticeTimer();
+
+            currentListId = listId;
+            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
+            renderListSelector();
+            renderSongTable(getCurrentList().songs);
+        }
+
+        function createNewList() {
+            const name = prompt("Enter a name for the new song list:");
+            if (name === null || name.trim() === "") {
+                // user clicked cancel or left the name blank
+                return;
+            }
+            const trimmedName = name.trim();
+            if (songLists.some(list => list.name.toLowerCase() === trimmedName.toLowerCase())) {
+                alert(`There is already a song list named "${trimmedName}".`);
+                return;
+            }
+
+            savePendingEdits();
+            const newList = createSongList(trimmedName);
+            songLists.push(newList);
+            persistSongLists();
+            switchToList(newList.id);
+        }
+
         // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
         function hasLocalData() {
             return songLists.length > 1 || songLists[0].songs.length > 0;
@@ -687,6 +775,7 @@
                 }
             }
 
+            renderListSelector();
             renderSongTable(getCurrentList().songs);
         };
 
@@ -757,9 +846,13 @@
         }
 
         function saveSongs() {
-            // While rebuilding the table from Drive data, skip — we don't want partial
+            // While rebuilding the table from Drive data, skip - we don't want partial
             // saves to localStorage or spurious Drive writes during the load.
             if (isLoadingFromDrive) return;
+
+            // this saves everything in the table, so any delayed save that is still waiting is no longer needed
+            clearTimeout(debounceId);
+            debounceId = null;
 
             const rows = document.querySelectorAll("#songTable tbody tr");
             const songs = [];
@@ -773,14 +866,9 @@
             });
 
             console.debug(`Saving ${songs.length} songs to local storage`);
-            const saveTime = new Date().toISOString();
             getCurrentList().songs = songs;
-            saveSongListsToLocalStorage();
-            localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
             toggleExportButtonDisabled(songs.length === 0);
-
-            // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
-            saveToDrive(songLists, getBrowserId(), saveTime);
+            persistSongLists();
         }
 
         // Save songs on input change, but only after there has been no changes for 4 seconds
@@ -790,6 +878,13 @@
         function saveSongsAfterDelay() {
             clearTimeout(debounceId);
             debounceId = setTimeout(saveSongs, 4000);
+        }
+
+        // Saves right away if there are edits still waiting for the delayed save, otherwise does nothing
+        function savePendingEdits() {
+            if (debounceId !== null) {
+                saveSongs();
+            }
         }
         document.querySelector("#songTable tbody").addEventListener('input', saveSongsAfterDelay);
 
