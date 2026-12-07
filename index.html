@@ -368,34 +368,37 @@
         // ── Constants and app state ──────────────────────────────────────────
         // All of the page's settings and state variables, in one place.
 
-        // Key names for some localStorage keys we use
+        // Key names for the localStorage keys we use
         const LOCAL_STORAGE_LEGACY_SONGS_KEY = "songs"; // LEGACY: the single list of songs from before multiple lists existed, only read to migrate
         const LOCAL_STORAGE_SONG_LISTS_KEY = "songLists"; // stores all song lists, each with an id, name and songs (name and priority)
         const LOCAL_STORAGE_CURRENT_LIST_ID_KEY = "currentListId"; // the id of the list currently selected in this browser
         const LOCAL_STORAGE_BROWSER_ID_KEY = "browserId"; // a unique ID for this browser, used to handle concurrent edit collisions
-        const LOCAL_STORAGE_SAVE_TIME_KEY = "saveTime"; // the last time songs were saved, in ISO Date String format
+        const LOCAL_STORAGE_SAVE_TIME_KEY = "saveTime"; // the last time the song lists were changed, in ISO Date String format
         const LOCAL_STORAGE_GDRIVE_TOKEN_KEY = "gat"; // the actual GDrive access token
         const LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY = "gdriveTokenExpiresAt"; // the time any previously retrieved GDrive access token will expire, in ISO Date String format
+
         const DEFAULT_SONG_LIST_NAME = "Default Song List";
 
-        let songLists = [];      // all song lists, each { id, name, songs: [{ name, priority }] }
+        // Song lists
+        let songLists = [];       // all song lists, each { id, name, songs: [{ name, priority }] }
         let currentListId = null; // id of the list currently shown in the song table
 
-        // Save songs on input change, but only after there has been no changes for 4 seconds
-        // This prevents saving on every single keystroke, which is especially a problem that can
-        // cause race conditions when saving to Google Drive
-        let debounceId = null;
+        // Edits in the song table are saved 4 seconds after the last change, rather than on every keystroke, which
+        // could cause race conditions when saving to Google Drive. This is the id of that delayed save's timeout
+        // while one is waiting, otherwise null (see saveSongTableAfterDelay).
+        let pendingSaveTimeoutId = null;
 
-        let practiceTimer = null;
-        let practiceEndTime = null;
-        let selectedSong = "";
+        // Picking songs and the practice timer
+        let pickedSong = "";                  // name of the song most recently picked to practice
+        let practiceTimerIntervalId = null;   // id of the practice timer's once-a-second interval while it's running
+        let practiceEndTime = null;           // when the current practice period ends, in milliseconds since 1970
 
-        let toastTimeoutId = null;
+        let toastTimeoutId = null; // id of the timeout that fades out the current short message (see showToast)
 
-        let gdriveTokenClient = null;
-        let isLoadingGDriveAccessToken = false;
-        let gdriveFileId = null;      // cached to avoid repeated Drive list calls - ID of where songs.json is saved
-        let isLoadingFromDrive = false; // state/guard field to prevent race condition while loading from drive
+        // Google Drive
+        let gdriveTokenClient = null;           // Google's token client, set once the Google sign-in script has loaded
+        let isLoadingGDriveAccessToken = false; // true while waiting for Google to return an access token
+        let gdriveFileId = null;                // cached to avoid repeated Drive list calls - ID of where songs.json is saved
 
         // ── Page startup ─────────────────────────────────────────────────────
         // Start here: what happens when the page loads.
@@ -413,17 +416,19 @@
         // input events, but moving a song saves on its own (see moveSongRow).
         document.querySelector("#songTable tbody").addEventListener('input', event => {
             if (event.target.tagName === "INPUT") {
-                saveSongsAfterDelay();
+                saveSongTableAfterDelay();
             }
         });
 
         // ── Song list data ───────────────────────────────────────────────────
         // Creating, loading and saving the song lists themselves (no UI).
 
+        // Returns a new song list object with a new unique id
         function createSongList(name, songs = []) {
             return { id: crypto.randomUUID(), name, songs };
         }
 
+        // Returns the list currently shown in the song table
         function getCurrentList() {
             return songLists.find(list => list.id === currentListId);
         }
@@ -466,8 +471,7 @@
             const saveTime = new Date().toISOString();
             saveSongListsToLocalStorage();
             localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
-            // there is something to export unless all that's left is a single empty list
-            toggleExportButtonDisabled(!hasLocalData());
+            updateExportButton();
 
             // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
             saveToDrive(songLists, getBrowserId(), saveTime);
@@ -538,6 +542,7 @@
             return trimmedName;
         }
 
+        // Called by the "New list" button
         function createNewList() {
             const name = promptForListName("Enter a name for the new song list:");
             if (name === null) {
@@ -555,6 +560,7 @@
             switchToList(newList.id);
         }
 
+        // Called by the "Rename" button: renames the list currently shown
         function renameCurrentList() {
             const currentList = getCurrentList();
             const name = promptForListName("Enter a new name for this song list:", currentList);
@@ -567,6 +573,7 @@
             renderListSelector();
         }
 
+        // Called by the "Delete" button: deletes the list currently shown, then shows the first remaining list
         function deleteCurrentList() {
             if (songLists.length === 1) {
                 // normally can't happen, as the delete button is disabled when there is only one list
@@ -594,14 +601,17 @@
             const tableBody = document.querySelector("#songTable tbody");
             tableBody.innerHTML = "";
             if (songs.length === 0) {
+                // an empty row with the cursor in it, ready to type the first song
                 addSongRow();
             } else {
-                songs.forEach(song => addSongRow(song.name, song.priority, true /* initial load */));
+                songs.forEach(song => addSongRow(song.name, song.priority, false /* don't take the focus */));
             }
-            toggleExportButtonDisabled(!hasLocalData());
+            updateExportButton();
         }
 
-        function addSongRow(song = "", priority = 1, initialLoad = false) {
+        // Adds a row to the end of the song table. By default it's an empty row with the cursor in its name box, as
+        // when the user clicks "Add song".
+        function addSongRow(name = "", priority = 1, focusNameBox = true) {
             const tableBody = document.querySelector("#songTable tbody");
             const row = document.createElement("tr");
 
@@ -619,13 +629,12 @@
             `;
             // the values are set here rather than in the HTML above, so that song names containing characters like
             // " or < are kept exactly as typed (and can never be treated as HTML)
-            row.querySelector(".song-name").value = song;
+            row.querySelector(".song-name").value = name;
             row.querySelector(".priority").value = priority;
             fillMoveSelect(row.querySelector(".move-control select"));
 
-            // Set focus to the newly added song text box if we're NOT doing an initial load from local storage.
-            // requestAnimationFrame ensures the DOM updates have been made before we try to set focus.
-            if (!initialLoad) {
+            // requestAnimationFrame ensures the DOM updates have been made before we try to set focus
+            if (focusNameBox) {
                 requestAnimationFrame(() => row.querySelector(".song-name").focus());
             }
 
@@ -639,9 +648,10 @@
             return { name, priority };
         }
 
+        // Called when a row's ✖ button is clicked
         function removeSongRow(button) {
-            button.closest('tr').remove();
-            saveSongs();
+            button.closest("tr").remove();
+            saveSongTable();
         }
 
         // Fills a song row's move dropdown with every list except the current one. The first option is only a heading,
@@ -671,15 +681,12 @@
             targetList.songs.push(song);
             row.remove();
             // saving the table also saves the target list, so this is a single save that covers both lists
-            saveSongs();
+            saveSongTable();
             showToast(`Moved "${song.name}" to ${targetList.name}`);
         }
 
-        function saveSongs() {
-            // While rebuilding the table from Drive data, skip - we don't want partial
-            // saves to localStorage or spurious Drive writes during the load.
-            if (isLoadingFromDrive) return;
-
+        // Saves the songs in the table (skipping rows with no name) as the current list's songs, then saves all lists
+        function saveSongTable() {
             // this saves everything in the table, so any delayed save that is still waiting is no longer needed
             cancelPendingEdits();
 
@@ -698,29 +705,32 @@
             persistSongLists();
         }
 
-        function saveSongsAfterDelay() {
-            clearTimeout(debounceId);
-            debounceId = setTimeout(saveSongs, 4000);
+        // Called on every edit in the song table: (re)starts the 4 second wait before saving
+        function saveSongTableAfterDelay() {
+            clearTimeout(pendingSaveTimeoutId);
+            pendingSaveTimeoutId = setTimeout(saveSongTable, 4000);
         }
 
         // Saves right away if there are edits still waiting for the delayed save, otherwise does nothing.
         // Returns true if it saved.
         function savePendingEdits() {
-            if (debounceId === null) {
+            if (pendingSaveTimeoutId === null) {
                 return false;
             }
-            saveSongs();
+            saveSongTable();
             return true;
         }
 
         // Discards any edits still waiting for the delayed save
         function cancelPendingEdits() {
-            clearTimeout(debounceId);
-            debounceId = null;
+            clearTimeout(pendingSaveTimeoutId);
+            pendingSaveTimeoutId = null;
         }
 
         // ── Picking songs and the practice timer ─────────────────────────────
 
+        // Randomly picks a song to practice from the song table and shows it, where songs with a higher priority are
+        // more likely to be picked. Uses what's in the table right now, including edits that aren't saved yet.
         function pickSong() {
             const rows = document.querySelectorAll("#songTable tbody tr");
             const songs = [];
@@ -737,10 +747,12 @@
                 return;
             }
 
-            selectedSong = weightedRandomChoice(songs);
-            document.getElementById("result").textContent = `You should practice "${selectedSong}"`;
+            pickedSong = weightedRandomChoice(songs);
+            document.getElementById("result").textContent = `You should practice "${pickedSong}"`;
         }
 
+        // Given items like { name, weight }, returns one item's name at random, where an item with weight 3 is three
+        // times as likely to be returned as an item with weight 1
         function weightedRandomChoice(items) {
             const weightedList = items.flatMap(item => Array(item.weight).fill(item.name));
             return weightedList[getRandomInt(weightedList.length)];
@@ -750,11 +762,13 @@
             return Math.floor(Math.random() * maxExclusive);
         }
 
+        // Asks for a number of minutes, then picks a song and counts down. Each time the minutes run out, a bell rings
+        // and a new song is picked, until the timer is stopped.
         function startPracticeTimer() {
             const minutesText = prompt("Enter the number of minutes to practice a song:");
             if (!minutesText) {
                 // if user clicked cancel minutesText will be null, or if they left the textbox blank just ignore it
-                return
+                return;
             }
             const minutes = parseInt(minutesText.trim(), 10);
             if (isNaN(minutes) || minutes <= 0) {
@@ -768,9 +782,9 @@
             practiceEndTime = new Date().getTime() + minutes * 60000;
             updateCountdown();
 
-            practiceTimer = setInterval(() => {
+            practiceTimerIntervalId = setInterval(() => {
                 if (new Date().getTime() >= practiceEndTime) {
-                    document.getElementById('bellSound').play();
+                    document.getElementById("bellSound").play();
                     pickSong();
                     practiceEndTime = new Date().getTime() + minutes * 60000;
                 }
@@ -780,20 +794,23 @@
             document.getElementById("timer-controls").innerHTML = `<button class="stop-timer-btn" onclick="stopPracticeTimer()">Stop Timer</button>`;
         }
 
+        // Shows the picked song and the time left, e.g. "for the next 4:05 minutes" or "for the next 30 seconds"
         function updateCountdown() {
             const remainingTime = practiceEndTime - new Date().getTime();
             if (remainingTime > 0) {
                 const minutes = Math.floor(remainingTime / 60000);
                 const seconds = Math.floor((remainingTime % 60000) / 1000);
-                document.getElementById("result").textContent = `You should practice "${selectedSong}" for the next ${minutes > 0 ? `${minutes}:${seconds < 10 ? '0' : ''}${seconds} minutes` : `${seconds} seconds`}`;
+                const timeLeft = minutes > 0 ? `${minutes}:${String(seconds).padStart(2, "0")} minutes` : `${seconds} seconds`;
+                document.getElementById("result").textContent = `You should practice "${pickedSong}" for the next ${timeLeft}`;
             }
         }
 
+        // Stops the practice timer if it's running, and clears the picked song
         function stopPracticeTimer() {
-            if (practiceTimer) {
-                clearInterval(practiceTimer);
+            if (practiceTimerIntervalId) {
+                clearInterval(practiceTimerIntervalId);
             }
-            practiceTimer = null;
+            practiceTimerIntervalId = null;
             document.getElementById("result").textContent = "";
             document.getElementById("timer-controls").innerHTML = "";
         }
@@ -811,19 +828,22 @@
             return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
         }
 
+        // The reverse of encodeBase64Url. Throws an error if the text isn't valid base64.
         function decodeBase64Url(encoded) {
             const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
             const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
             return new TextDecoder().decode(bytes);
         }
 
+        // Called by the "Export all lists" button: opens an email draft containing a link with all the song lists
         function exportAllLists() {
             // make sure the very latest edits are included
             savePendingEdits();
 
             // list ids are left out to keep the link short, as the importing browser creates its own
             const exportedLists = songLists.map(list => ({ name: list.name, songs: list.songs }));
-            const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodeBase64Url(JSON.stringify(exportedLists))}`;
+            const encodedLists = encodeBase64Url(JSON.stringify(exportedLists));
+            const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodedLists}`;
             const subject = "Your saved song lists from Practice Roulette";
             const body = `Open this link in a new browser window to transfer your song lists:\n\n${link}`;
             const mailtoLink = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
@@ -865,7 +885,9 @@
             }
 
             const listsText = count => count === 1 ? "1 song list" : `${count} song lists`;
-            if (hasLocalData() && !confirm(`This will replace your ${listsText(songLists.length)} in this browser with the ${listsText(importedLists.length)} from the link. Continue?`)) {
+            const question = `This will replace your ${listsText(songLists.length)} in this browser ` +
+                `with the ${listsText(importedLists.length)} from the link. Continue?`;
+            if (hasLocalData() && !confirm(question)) {
                 return;
             }
 
@@ -901,7 +923,7 @@
         const GDRIVE_CONNECTION_STATE_NOT_READY = 'not_ready';
         const GDRIVE_CONNECTION_STATE_DISCONNECTED = 'disconnected';
         const GDRIVE_CONNECTION_STATE_LOADING = 'loading';
-        const GDRIVE_CONNECTION_STATE_CONNECTED = 'connected'
+        const GDRIVE_CONNECTION_STATE_CONNECTED = 'connected';
         const GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT = 'needs_reconnect';
 
         function getGDriveConnectionState() {
@@ -921,7 +943,7 @@
                 // then we have a valid, unexpired token
                 return GDRIVE_CONNECTION_STATE_CONNECTED;
             }
-            // if here it means either the token expires soon OR 
+            // if here it means the token has expired or expires within 5 seconds, so we need a new one
             return GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT;
         }
 
@@ -933,7 +955,7 @@
             return localStorage.getItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY);
         }
 
-        // initGoogleDrive is called with the Google OAuth GIS script finishes loading
+        // initGoogleDrive is called when the Google OAuth GIS script finishes loading
         function initGoogleDrive() {
             gdriveTokenClient = google.accounts.oauth2.initTokenClient({
                 client_id: GDRIVE_CLIENT_ID,
@@ -950,9 +972,10 @@
             updateGDriveButtonBasedOnConnectionState();
         }
 
+        // Called by Google with a new access token (or an error), after connecting or reconnecting to Google Drive
         function handleGDriveToken(response) {
             isLoadingGDriveAccessToken = false;
-    
+
             if (response.error) {
                 console.warn('Google Drive auth error:', response.error);
                 setGDriveDisconnected();
@@ -966,8 +989,8 @@
             syncWithDriveAndRefreshUI();
         }
 
+        // Called by the Google Drive button in the header: connects, reconnects or disconnects depending on the state
         function handleGDriveButtonClick() {
-            const gdriveConnectionState = getGDriveConnectionState();
             switch (getGDriveConnectionState()) {
                 case GDRIVE_CONNECTION_STATE_NOT_READY:
                     alert('Google Sign-In is not available. Please check your internet connection and try again.');
@@ -993,6 +1016,7 @@
             }
         }
 
+        // Stops syncing: revokes the access token with Google, and forgets it here
         function disconnectGDrive() {
             const accessToken = getGDriveAccessToken();
             if (accessToken) {
@@ -1003,13 +1027,15 @@
             setGDriveDisconnected();
         }
 
+        // Forgets the access token (and Drive file id), without contacting Google
         function setGDriveDisconnected() {
             gdriveFileId = null;
-            localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY)
+            localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY);
             localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY);
             updateGDriveButtonBasedOnConnectionState();
         }
 
+        // Sets the Google Drive button's text, style and tooltip to match the current connection state
         function updateGDriveButtonBasedOnConnectionState() {
             const btn = document.getElementById('gdriveBtn');
             btn.className = '';
@@ -1035,7 +1061,7 @@
                 case GDRIVE_CONNECTION_STATE_CONNECTED:
                     btn.innerHTML = `Syncing to${GDRIVE_ICON_SVG} - click to disconnect`;
                     btn.classList.add('gdrive-connected');
-                    btn.title = 'Connected to Google Drive — click to disconnect';
+                    btn.title = 'Connected to Google Drive - click to disconnect';
                     break;
                 case GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT:
                     btn.innerHTML = `Reconnect to${GDRIVE_ICON_SVG} to keep syncing your song list`;
@@ -1043,15 +1069,14 @@
                     btn.title = 'Click to reconnect to Google Drive';
                     break;
             }
-
         }
 
         // ── Google Drive: syncing song lists ─────────────────────────────────
         // Reading and writing the song lists file in Drive's hidden app data folder.
 
+        // Called after connecting (or reconnecting) to Google Drive: decides whether the lists in Drive or in this
+        // browser win, then saves the winner to the other side (and redraws the page if Drive won)
         async function syncWithDriveAndRefreshUI() {
-            // this method is called only on handleGDriveToken - so when we connect to GDrive
-            // we need to decide if we use what's local or use what's in GDrive
             try {
                 const {lists, browserId, saveTime} = await fetchSongDataFromDrive();
                 const localBrowserId = getBrowserId();
@@ -1091,23 +1116,24 @@
                     } else {
                         // then different browser IDs AND different save times
                         console.debug('sync with drive: browser IDs do not match and save times are different');
-                        gdriveDataWins = confirm("The song lists from Google Drive differ from what you have recorded locally. Click 'OK' if you want to pull down the data from Google Drive, or 'Cancel' if you want to use the song lists in this browser");
+                        const question = "The song lists from Google Drive differ from what you have recorded locally. " +
+                            "Click 'OK' if you want to pull down the data from Google Drive, " +
+                            "or 'Cancel' if you want to use the song lists in this browser";
+                        gdriveDataWins = confirm(question);
                     }
                 }
 
                 if (gdriveDataWins) {
                     // then replace all local lists with the ones from GDrive. The selected list may no longer
                     // exist (e.g. list ids differ between browsers), in which case the first list is selected.
+                    // Any edits still waiting for the delayed save are replaced by the Drive data too.
+                    cancelPendingEdits();
                     songLists = lists;
                     selectFirstListIfCurrentIsMissing();
                     saveSongListsToLocalStorage();
                     localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
-                    // Rebuild the song table. Guard saveSongs() against triggering Drive
-                    // saves or partial localStorage writes while rows are being added.
-                    isLoadingFromDrive = true;
                     renderListSelector();
                     renderSongTable(getCurrentList().songs);
-                    isLoadingFromDrive = false;
                 } else {
                     // then what's in local storage wins, so update GDrive from that, if any
                     if (localSaveTime) {
@@ -1116,7 +1142,6 @@
                 }
             } catch (e) {
                 console.warn('Failed to load from Google Drive:', e);
-                isLoadingFromDrive = false;
             }
         }
 
@@ -1146,6 +1171,7 @@
             throw new Error('Unrecognized song data in Drive file');
         }
 
+        // Returns the id of songs.json in Drive's hidden app data folder, or null if it doesn't exist yet
         async function findDriveFileId() {
             if (gdriveFileId) return gdriveFileId;
 
@@ -1161,6 +1187,8 @@
             return gdriveFileId;
         }
 
+        // Saves the given lists to songs.json in Google Drive, creating the file if needed. Fire-and-forget: does
+        // nothing when not connected, and only logs a warning if saving fails.
         async function saveToDrive(lists, browserId, saveTime) {
             let accessToken = null;
             switch (getGDriveConnectionState()) {
@@ -1171,8 +1199,8 @@
                     return;
                 case GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT:
                     // then we need to request another access token, silently, before attempting to save
-                    // note the handleAccessToken callback will automatically call syncWithDriveAndRefreshUI,
-                    // so that should take care of saving up to GDrive any songs that have been saved in local
+                    // note the handleGDriveToken callback will automatically call syncWithDriveAndRefreshUI,
+                    // so that should take care of saving up to GDrive any song lists that have been saved in local
                     // storage BUT that we don't save in this call right here
                     console.debug('GDrive token expired, need to reconnect');
                     isLoadingGDriveAccessToken = true;
@@ -1230,6 +1258,7 @@
             }
         }
 
+        // Returns this browser's unique id, creating it the first time
         function getBrowserId() {
             // we store a unique ID for this browser in local storage - this is used to help deal with race conditions
             // if a user is syncing to Google Drive from multiple browsers
@@ -1252,8 +1281,11 @@
             toastTimeoutId = setTimeout(() => toast.classList.remove("visible"), 3000);
         }
 
-        function toggleExportButtonDisabled(disabled) {
+        // Enables the "Export all lists" button unless there's nothing to export, i.e. all that's left is a single
+        // empty list. Called whenever the lists change or are redrawn.
+        function updateExportButton() {
             const exportButton = document.getElementById("exportBtn");
+            const disabled = !hasLocalData();
             exportButton.disabled = disabled;
             if (disabled) {
                 exportButton.style.backgroundColor = "#ccc";
