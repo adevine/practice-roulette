@@ -7,7 +7,19 @@
     <link rel="shortcut icon" type="image/png" href="images/favicon-512.png">
     <script src="https://accounts.google.com/gsi/client" defer onload="initGoogleDrive()"></script>
     <style>
-        /* top level body and header styles */
+        /* ── Colors used throughout the page ─────────────────────────────── */
+        :root {
+            --green: #4caf50;
+            --green-hover: #45a049;
+            --blue: #3498db;
+            --blue-hover: #2980b9;
+            --red: #e74c3c;
+            --red-hover: #c0392b;
+            --disabled-background: #ccc;
+            --disabled-text: #888;
+        }
+
+        /* ── Page and header ─────────────────────────────────────────────── */
         body {
             font-family: 'Helvetica Neue', sans-serif;
             background-color: #f7f7f7;
@@ -15,7 +27,7 @@
             padding: 0;
         }
         header {
-            background-color: #4caf50;
+            background-color: var(--green);
             display: flex;
             align-items: center;
             position: relative;
@@ -44,7 +56,7 @@
                 position: static;
             }
         }
-        /* Styles for the Connect to Google Drive Button */
+        /* the Connect to Google Drive button in the header */
         #gdriveBtn {
             background-color: rgba(255, 255, 255, 0.15);
             color: white;
@@ -72,7 +84,8 @@
             opacity: 0.65;
             cursor: default;
         }
-        /* styles for the container of the song list */
+
+        /* ── Main card holding the lists and songs ───────────────────────── */
         .container {
             width: 80%;
             margin: 20px auto;
@@ -87,7 +100,31 @@
             margin-bottom: 20px;
             color: #333;
         }
-        /* styles for the song list selector row above the song table */
+
+        /* ── Buttons ─────────────────────────────────────────────────────── */
+        button {
+            cursor: pointer;
+            padding: 10px 15px;
+            border: none;
+            border-radius: 5px;
+            color: white;
+            transition: background-color 0.3s;
+        }
+        .delete-btn {
+            background-color: var(--red);
+        }
+        .delete-btn:hover {
+            background-color: var(--red-hover);
+        }
+        /* any disabled button in the main card, e.g. Delete with only one list, or Export with nothing to export */
+        .container button:disabled,
+        .container button:disabled:hover {
+            background-color: var(--disabled-background);
+            color: var(--disabled-text);
+            cursor: not-allowed;
+        }
+
+        /* ── Song list selector row above the song table ─────────────────── */
         .list-controls {
             display: flex;
             flex-wrap: wrap; /* lets the buttons drop below the dropdown on narrow screens */
@@ -108,17 +145,13 @@
             background-color: white;
         }
         .list-btn {
-            background-color: #3498db;
+            background-color: var(--blue);
         }
         .list-btn:hover {
-            background-color: #2980b9;
+            background-color: var(--blue-hover);
         }
-        .list-controls button:disabled,
-        .list-controls button:disabled:hover {
-            background-color: #ccc;
-            color: #888;
-            cursor: not-allowed;
-        }
+
+        /* ── Song table ──────────────────────────────────────────────────── */
         table {
             width: 100%;
             border-collapse: collapse;
@@ -146,66 +179,13 @@
         .priority {
             width: 90%;
         }
-        button {
-            cursor: pointer;
-            padding: 10px 15px;
-            border: none;
-            border-radius: 5px;
-            color: white;
-            transition: background-color 0.3s;
-        }
-        .delete-btn {
-            background-color: #e74c3c;
-        }
-        .delete-btn:hover {
-            background-color: #c0392b;
-        }
-        .actions {
-            display: flex;
-            justify-content: space-between; /* Ensures left & right sections align properly */
-            align-items: center;
-            margin-top: 10px;
-            border-top: 1px solid #ddd;
-            padding-top: 10px;
-        }
-        .actions-left {
-            display: flex;
-            justify-content: center; /* Keeps these buttons centered */
-            gap: 10px;
-            flex-grow: 1;
-        }
-        #exportBtn {
-            margin-left: 10px; /* Pushes it to the right */
-        }
-        .actions button {
-            background-color: #3498db;
-        }
-        .actions button:hover {
-            background-color: #2980b9;
-        }
-        #result {
-            font-size: 1.2em;
-            font-weight: bold;
-            margin-top: 20px;
-            text-align: center;
-            color: #333;
-        }
         .add-song-btn {
             width: 100%;
             padding: 10px;
-            background-color: #4caf50;
-            color: white;
-            border: none;
-            border-radius: 5px;
+            background-color: var(--green);
         }
         .add-song-btn:hover {
-            background-color: #45a049;
-        }
-        .stop-timer-btn {
-            background-color: #e74c3c;
-        }
-        .stop-timer-btn:hover {
-            background-color: #c0392b;
+            background-color: var(--green-hover);
         }
         /* the cell holding the move and delete controls at the end of each song row */
         .row-actions {
@@ -228,13 +208,13 @@
             border-radius: 5px;
         }
         .move-btn {
-            background-color: #3498db;
+            background-color: var(--blue);
         }
         .move-control:hover .move-btn {
-            background-color: #2980b9;
+            background-color: var(--blue-hover);
         }
         .move-control:focus-within {
-            outline: 2px solid #2980b9;
+            outline: 2px solid var(--blue-hover);
             outline-offset: 2px;
         }
         /* the arrows symbol is small at the button font size, so enlarge it without changing the button size. The
@@ -258,7 +238,50 @@
         #songTable.single-list .move-control {
             display: none;
         }
-        /* short message that fades in and out at the bottom of the screen, e.g. after moving a song */
+
+        /* ── Buttons below the table, the picked song and the timer ──────── */
+        .actions {
+            display: flex;
+            justify-content: space-between; /* the practice buttons on the left, the export button on the right */
+            align-items: center;
+            margin-top: 10px;
+            border-top: 1px solid #ddd;
+            padding-top: 10px;
+        }
+        .actions-left {
+            display: flex;
+            justify-content: center; /* Keeps these buttons centered */
+            gap: 10px;
+            flex-grow: 1;
+        }
+        #exportBtn {
+            margin-left: 10px; /* keeps a gap from the practice buttons when the row is narrow */
+        }
+        .actions button {
+            background-color: var(--blue);
+        }
+        .actions button:hover {
+            background-color: var(--blue-hover);
+        }
+        #result {
+            font-size: 1.2em;
+            font-weight: bold;
+            margin-top: 20px;
+            text-align: center;
+            color: #333;
+        }
+        #timer-controls {
+            text-align: center;
+            margin-top: 10px;
+        }
+        .stop-timer-btn {
+            background-color: var(--red);
+        }
+        .stop-timer-btn:hover {
+            background-color: var(--red-hover);
+        }
+
+        /* ── Short message that fades in and out, e.g. after moving a song ─ */
         #toast {
             position: fixed;
             bottom: 20px;
@@ -276,6 +299,19 @@
         #toast.visible {
             opacity: 1;
         }
+
+        /* ── Footer ──────────────────────────────────────────────────────── */
+        footer {
+            text-align: center;
+            padding: 16px;
+            font-size: 0.75em;
+            color: #888;
+        }
+        footer a {
+            color: #888;
+        }
+
+        /* ── Phones ──────────────────────────────────────────────────────── */
         @media (max-width: 500px) {
             /* on phones, tighten up the song table to leave more room for song names: keep the priority box narrow
                (it only holds 1-100), and use less padding around cells and the buttons at the end of each row */
@@ -352,14 +388,14 @@
             <button id="exportBtn" onclick="exportAllLists();">Export all lists</button>
         </div>
         <p id="result"></p>
-        <div id="timer-controls" style="text-align:center; margin-top:10px;"></div>
+        <div id="timer-controls"></div>
     </div>
 
     <!-- short message shown by showToast(); role="status" lets screen readers announce it -->
     <div id="toast" role="status" aria-live="polite"></div>
 
-    <footer style="text-align:center; padding: 16px; font-size: 0.75em; color: #888;">
-        <a href="/privacy-practiceroulette.html" style="color: #888;">Privacy Policy</a> &middot; <a href="/tos-practiceroulette.html" style="color: #888;">Terms of Service</a>
+    <footer>
+        <a href="/privacy-practiceroulette.html">Privacy Policy</a> &middot; <a href="/tos-practiceroulette.html">Terms of Service</a>
     </footer>
 
     <audio id="bellSound" src="media/bell-notification-933.wav" preload="auto"></audio>
@@ -1284,18 +1320,7 @@
         // Enables the "Export all lists" button unless there's nothing to export, i.e. all that's left is a single
         // empty list. Called whenever the lists change or are redrawn.
         function updateExportButton() {
-            const exportButton = document.getElementById("exportBtn");
-            const disabled = !hasLocalData();
-            exportButton.disabled = disabled;
-            if (disabled) {
-                exportButton.style.backgroundColor = "#ccc";
-                exportButton.style.cursor = "not-allowed";
-                exportButton.style.color = "#888";
-            } else {
-                exportButton.style.backgroundColor = "#3498db";
-                exportButton.style.cursor = "pointer";
-                exportButton.style.color = "white";
-            }
+            document.getElementById("exportBtn").disabled = !hasLocalData();
         }
     </script>
 </body>
