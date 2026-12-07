@@ -337,7 +337,7 @@
     <header>
         <h1>Practice Roulette</h1>
         <div id="gdrive-btn-container">
-            <!-- button for syncing song list to google drive - note the state/text of this button is overwritten in initGoogleDrive() -->
+            <!-- button for syncing the song lists to google drive - note the state/text of this button is overwritten in initGoogleDrive() -->
             <button id="gdriveBtn" onclick="handleGDriveButtonClick()">Sync to Google Drive</button>
         </div>
     </header>
@@ -346,6 +346,7 @@
             Enter the names of songs you want to practice along with their practice priority (1-100).<br/>
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
+            Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.
         </p>
 
         <!-- song list selector: chooses which list is shown in the table below, or creates a new list -->
@@ -1045,7 +1046,7 @@
                     gdriveTokenClient.requestAccessToken({ prompt: '' });
                     break;
                 case GDRIVE_CONNECTION_STATE_CONNECTED:
-                    if (confirm('Are you sure you want to stop syncing your songs list with your Google Drive account?')) {
+                    if (confirm('Are you sure you want to stop syncing your song lists with your Google Drive account?')) {
                         disconnectGDrive();
                     }
                     break;
@@ -1091,8 +1092,8 @@
                     break;
                 case GDRIVE_CONNECTION_STATE_DISCONNECTED:
                     // disconnected so clicking will connect
-                    btn.innerHTML = `Sync song list to${GDRIVE_ICON_SVG}`;
-                    btn.title = 'Click to connect to your Google Drive account to save songs across browsers.';
+                    btn.innerHTML = `Sync song lists to${GDRIVE_ICON_SVG}`;
+                    btn.title = 'Click to connect to your Google Drive account to save your song lists across browsers.';
                     break;
                 case GDRIVE_CONNECTION_STATE_CONNECTED:
                     btn.innerHTML = `Syncing to${GDRIVE_ICON_SVG} - click to disconnect`;
@@ -1100,7 +1101,7 @@
                     btn.title = 'Connected to Google Drive - click to disconnect';
                     break;
                 case GDRIVE_CONNECTION_STATE_NEEDS_RECONNECT:
-                    btn.innerHTML = `Reconnect to${GDRIVE_ICON_SVG} to keep syncing your song list`;
+                    btn.innerHTML = `Reconnect to${GDRIVE_ICON_SVG} to keep syncing your song lists`;
                     btn.classList.add('gdrive-connected');
                     btn.title = 'Click to reconnect to Google Drive';
                     break;
