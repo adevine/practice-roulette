@@ -963,8 +963,8 @@
             const row = document.createElement("tr");
 
             row.innerHTML = `
-                <td><input type="text" placeholder="Song name" value="${song}"></td>
-                <td><input type="number" class="priority" min="1" max="100" value="${priority}"></td>
+                <td><input type="text" class="song-name" placeholder="Song name"></td>
+                <td><input type="number" class="priority" min="1" max="100"></td>
                 <td class="row-actions">
                     <span class="move-control">
                         <!-- the button is only the visible face: clicks go to the select laid on top of it -->
@@ -974,13 +974,16 @@
                     <button class="delete-btn" onclick="removeSongRow(this)">✖</button>
                 </td>
             `;
+            // the values are set here rather than in the HTML above, so that song names containing characters like
+            // " or < are kept exactly as typed (and can never be treated as HTML)
+            row.querySelector(".song-name").value = song;
+            row.querySelector(".priority").value = priority;
             fillMoveSelect(row.querySelector(".move-control select"));
 
             // Set focus to the newly added song text box if we're NOT doing an initial load from local storage.
-            // This works because there is only one input of type text in the newly added row.
             // requestAnimationFrame ensures the DOM updates have been made before we try to set focus.
             if (!initialLoad) {
-                requestAnimationFrame(() => row.querySelector("input[type='text']").focus());
+                requestAnimationFrame(() => row.querySelector(".song-name").focus());
             }
 
             tableBody.appendChild(row);
@@ -988,8 +991,8 @@
 
         // Returns { name, priority } from the text boxes of a song row. The name is trimmed, and may be blank.
         function getSongFromRow(row) {
-            const name = row.children[0].children[0].value.trim();
-            const priority = parseInt(row.children[1].children[0].value, 10);
+            const name = row.querySelector(".song-name").value.trim();
+            const priority = parseInt(row.querySelector(".priority").value, 10);
             return { name, priority };
         }
 
@@ -1022,8 +1025,7 @@
             const songs = [];
 
             rows.forEach(row => {
-                const name = row.children[0].children[0].value.trim();
-                const priority = parseInt(row.children[1].children[0].value, 10);
+                const { name, priority } = getSongFromRow(row);
                 if (name && priority > 0) {
                     songs.push({ name, weight: priority });
                 }
