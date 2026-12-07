@@ -29,7 +29,7 @@ Data shape:
 - `lists: [{ id, name, songs: [{ name, priority }] }]`, where `id` comes from `crypto.randomUUID()` so renames never break references.
 - Stored in localStorage under a new `songLists` key. The Drive file (`songs.json`) becomes `{ lists, browserId, saveTime }`.
 - The currently selected list ID is stored per browser in localStorage (`currentListId`) and is NOT synced to Drive.
-- Backwards compatibility: the old localStorage `songs` array and the old Drive shape `{ songs, browserId, saveTime }` are migrated automatically into "Default Song List". Old `?songs=[...]` export links must keep working.
+- Backwards compatibility: the old localStorage `songs` array and the old Drive shape `{ songs, browserId, saveTime }` are migrated automatically into "Default Song List". Old `?songs=[...]` export links are deliberately NOT supported any more (see step 7).
 
 Planned commits, each small and self-contained:
 
@@ -38,7 +38,15 @@ Planned commits, each small and self-contained:
 3. DONE (ada00ae): List selector dropdown plus "New list" button. Pending debounced edits are saved before switching lists, so they are never saved into the wrong list, and switching lists stops any running practice timer. List names are trimmed and duplicate names (ignoring case) are rejected. Lists are kept in creation order.
 4. DONE (b7b3f5d): Rename list, using the same name rules as new lists (shared promptForListName helper). Changing only the case of a list's own name is allowed.
 5. DONE (6aac8f4): Delete list. Asks for confirmation first, and the Delete button is disabled when only one list is left. Edits still waiting for the delayed save in the deleted list are discarded, and the first remaining list is selected afterwards. Follow-up fix (c48d8f4): "New list" saves to Drive only once, as two quick Drive saves can arrive out of order.
-6. Move a song to another list (swapped with step 7 on 2026-12-06). Each song row gets a small move control next to the delete button: a native `<select>` of the other lists, styled to look like a button, hidden when there is only one list. Moving uses the row's current values (including unsaved edits), appends the song to the end of the target list, saves once, stays on the current list, and shows a short message that fades away. Rows with no name are not moved. Duplicate song names in the target list are allowed. No multi-select or copy for now.
-7. Export only the current list (same `?songs=[...]` link format); on import, add the songs as a new list rather than overwriting, and remove `?songs=` from the address bar so a reload doesn't import again.
+6. DONE (134da59): Move a song to another list (swapped with step 7 on 2026-12-06). Each song row gets a small move control next to the delete button: a native `<select>` of the other lists laid invisibly over a button face, hidden when there is only one list. Moving uses the row's current values (including unsaved edits), appends the song to the end of the target list, saves once, stays on the current list, and shows a short message that fades away. Rows with no name are not moved. Duplicate song names in the target list are allowed. No multi-select or copy for now. Follow-up fix (1336f98): song names are set through the inputs' value properties, never put into HTML, so names with quotes are kept intact and can't inject HTML or script.
+7. DONE: "Export all lists" (changed from the original plan on 2026-12-06). Export is now only for copying everything to another browser when not using Google Drive. The emailed link carries all lists (names and songs, no ids) as URL-safe base64 JSON in a `songLists` parameter. Opening the link replaces all lists in that browser (asking first if it already has data), removes the parameter from the address bar, and counts as a change (new save time, saved to Drive if connected). Old `?songs=` links are ignored. The button is enabled unless all that's left is a single empty list.
 
-Future: the export/import feature predates Drive syncing and may need a more thorough rethink. The legacy localStorage `songs` key is left in place after migration for rollback safety; remove it in a later cleanup.
+Future:
+
+- The legacy localStorage `songs` key is left in place after migration for rollback safety; remove it in a later cleanup.
+- `browserId` in the Drive file could be replaced by tracking the Drive save time each browser last synced with (see the known limitation below).
+- Export links can get long with many lists and songs, and some email programs cut off `mailto:` links at around 2000 characters.
+
+Known limitations:
+
+- If a change is made after the Google Drive token has expired, and Drive was last written by a different browser (including localhost vs the live site, which have separate localStorage), the reconnect sync shows the "song lists from Google Drive differ" prompt even though Drive hasn't changed. Accepted for now (2026-12-06), as real users rarely switch browsers like that.

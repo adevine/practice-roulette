@@ -349,7 +349,7 @@
                 <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
                 <button onclick="startPracticeTimer();">Start a practice timer</button>
             </div>
-            <button id="exportBtn" onclick="exportSongList();">Export list</button>
+            <button id="exportBtn" onclick="exportAllLists();">Export all lists</button>
         </div>
         <p id="result"></p>
         <div id="timer-controls" style="text-align:center; margin-top:10px;"></div>
@@ -785,6 +785,8 @@
             const saveTime = new Date().toISOString();
             saveSongListsToLocalStorage();
             localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
+            // there is something to export unless all that's left is a single empty list
+            toggleExportButtonDisabled(!hasLocalData());
 
             // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
             saveToDrive(songLists, getBrowserId(), saveTime);
@@ -921,31 +923,101 @@
             } else {
                 songs.forEach(song => addSongRow(song.name, song.priority, true /* initial load */));
             }
-            toggleExportButtonDisabled(songs.length === 0);
+            toggleExportButtonDisabled(!hasLocalData());
         }
 
         window.onload = function() {
             loadSongListsFromLocalStorage();
-
-            // a song list can be passed in the URL from the "Export list" email link, which replaces the current list
-            const urlParams = new URLSearchParams(window.location.search);
-            const songsParam = urlParams.get("songs");
-
-            if (songsParam) {
-                try {
-                    const decodedSongs = JSON.parse(decodeURIComponent(songsParam));
-                    if (Array.isArray(decodedSongs)) {
-                        getCurrentList().songs = decodedSongs;
-                        saveSongListsToLocalStorage();
-                    }
-                } catch (e) {
-                    console.warn("Invalid song list data in URL.");
-                }
-            }
-
             renderListSelector();
             renderSongTable(getCurrentList().songs);
+
+            // done after showing the current lists, so they are visible behind the "replace your lists?" question
+            importSongListsFromUrl();
         };
+
+        // ── Export and Import ─────────────────────────────────────────────────
+
+        // The "Export all lists" button emails a link containing all song lists, which can be opened in another
+        // browser to copy them there (mainly for users who don't sync with Google Drive). The lists are stored in
+        // the link's songLists parameter as URL-safe base64, which survives being put in an email unchanged.
+        const URL_PARAM_SONG_LISTS = "songLists";
+
+        // Encodes text (including any unicode characters) as URL-safe base64: only letters, digits, - and _
+        function encodeBase64Url(text) {
+            const bytes = new TextEncoder().encode(text);
+            const binary = Array.from(bytes, byte => String.fromCharCode(byte)).join("");
+            return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        }
+
+        function decodeBase64Url(encoded) {
+            const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+            const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+            return new TextDecoder().decode(bytes);
+        }
+
+        function exportAllLists() {
+            // make sure the very latest edits are included
+            savePendingEdits();
+
+            // list ids are left out to keep the link short, as the importing browser creates its own
+            const exportedLists = songLists.map(list => ({ name: list.name, songs: list.songs }));
+            const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodeBase64Url(JSON.stringify(exportedLists))}`;
+            const subject = "Your saved song lists from Practice Roulette";
+            const body = `Open this link in a new browser window to transfer your song lists:\n\n${link}`;
+            const mailtoLink = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+            window.open(mailtoLink, "_blank");
+        }
+
+        // Returns true if the data from an export link has the expected shape: a non-empty array of lists, each with
+        // a name and an array of songs that each have a name
+        function isValidExportedLists(lists) {
+            return Array.isArray(lists) && lists.length > 0 && lists.every(list =>
+                typeof list.name === "string" && Array.isArray(list.songs) &&
+                list.songs.every(song => typeof song.name === "string"));
+        }
+
+        // If the page was opened from an export link, replaces all song lists in this browser with the ones in the
+        // link (asking first, unless this browser has no data yet)
+        function importSongListsFromUrl() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const encodedLists = urlParams.get(URL_PARAM_SONG_LISTS);
+            if (encodedLists === null) {
+                return;
+            }
+
+            // remove the lists from the address bar whatever happens next, so that reloading doesn't import again
+            urlParams.delete(URL_PARAM_SONG_LISTS);
+            const remainingQuery = urlParams.toString();
+            history.replaceState(null, "", window.location.pathname + (remainingQuery ? `?${remainingQuery}` : "") + window.location.hash);
+
+            let importedLists = null;
+            try {
+                importedLists = JSON.parse(decodeBase64Url(encodedLists));
+            } catch (e) {
+                console.warn("Could not decode song lists in URL:", e);
+            }
+            if (!isValidExportedLists(importedLists)) {
+                alert("The song lists in this link could not be read, so nothing was imported.");
+                return;
+            }
+
+            const listsText = count => count === 1 ? "1 song list" : `${count} song lists`;
+            if (hasLocalData() && !confirm(`This will replace your ${listsText(songLists.length)} in this browser with the ${listsText(importedLists.length)} from the link. Continue?`)) {
+                return;
+            }
+
+            savePendingEdits();
+            songLists = importedLists.map(list =>
+                createSongList(list.name, list.songs.map(song => ({ name: song.name, priority: song.priority }))));
+            currentListId = songLists[0].id;
+            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
+            // counts as a change like any other edit, so a later Google Drive sync doesn't replace it with older data
+            persistSongLists();
+            renderListSelector();
+            renderSongTable(getCurrentList().songs);
+            showToast(`Imported ${listsText(songLists.length)}`);
+        }
 
         function getBrowserId() {
             // we store a unique ID for this browser in local storage - this is used to help deal with race conditions
@@ -1069,7 +1141,6 @@
 
             console.debug(`Saving ${songs.length} songs to local storage`);
             getCurrentList().songs = songs;
-            toggleExportButtonDisabled(songs.length === 0);
             persistSongLists();
         }
 
@@ -1151,16 +1222,6 @@
             practiceTimer = null;
             document.getElementById("result").textContent = "";
             document.getElementById("timer-controls").innerHTML = "";
-        }
-
-        function exportSongList() {
-            // only the current list is exported, as a plain array of songs, so older export links keep the same format
-            const songs = JSON.stringify(getCurrentList().songs);
-
-            const encodedSongs = encodeURIComponent(songs);
-            const mailtoLink = `mailto:?subject=Your saved song list from Practice Roulette&body=Open this link in a new browser window to transfer your song list:%0A%0A${window.location.origin}${window.location.pathname}?songs=${encodedSongs}`;
-
-            window.open(mailtoLink, "_blank");
         }
 
         // Shows a short message at the bottom of the screen, which fades away after a few seconds
