@@ -365,6 +365,9 @@
     <audio id="bellSound" src="media/bell-notification-933.wav" preload="auto"></audio>
 
     <script>
+        // ── Constants and app state ──────────────────────────────────────────
+        // All of the page's settings and state variables, in one place.
+
         // Key names for some localStorage keys we use
         const LOCAL_STORAGE_LEGACY_SONGS_KEY = "songs"; // LEGACY: the single list of songs from before multiple lists existed, only read to migrate
         const LOCAL_STORAGE_SONG_LISTS_KEY = "songLists"; // stores all song lists, each with an id, name and songs (name and priority)
@@ -373,8 +376,513 @@
         const LOCAL_STORAGE_SAVE_TIME_KEY = "saveTime"; // the last time songs were saved, in ISO Date String format
         const LOCAL_STORAGE_GDRIVE_TOKEN_KEY = "gat"; // the actual GDrive access token
         const LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY = "gdriveTokenExpiresAt"; // the time any previously retrieved GDrive access token will expire, in ISO Date String format
-        
-        // ── Google Drive Integration (GIS Implicit Flow) ─────────────────────
+        const DEFAULT_SONG_LIST_NAME = "Default Song List";
+
+        let songLists = [];      // all song lists, each { id, name, songs: [{ name, priority }] }
+        let currentListId = null; // id of the list currently shown in the song table
+
+        // Save songs on input change, but only after there has been no changes for 4 seconds
+        // This prevents saving on every single keystroke, which is especially a problem that can
+        // cause race conditions when saving to Google Drive
+        let debounceId = null;
+
+        let practiceTimer = null;
+        let practiceEndTime = null;
+        let selectedSong = "";
+
+        let toastTimeoutId = null;
+
+        let gdriveTokenClient = null;
+        let isLoadingGDriveAccessToken = false;
+        let gdriveFileId = null;      // cached to avoid repeated Drive list calls - ID of where songs.json is saved
+        let isLoadingFromDrive = false; // state/guard field to prevent race condition while loading from drive
+
+        // ── Page startup ─────────────────────────────────────────────────────
+        // Start here: what happens when the page loads.
+
+        window.onload = function() {
+            loadSongListsFromLocalStorage();
+            renderListSelector();
+            renderSongTable(getCurrentList().songs);
+
+            // done after showing the current lists, so they are visible behind the "replace your lists?" question
+            importSongListsFromUrl();
+        };
+
+        // Only the song name and priority text boxes trigger the delayed save. The move dropdown in each row also fires
+        // input events, but moving a song saves on its own (see moveSongRow).
+        document.querySelector("#songTable tbody").addEventListener('input', event => {
+            if (event.target.tagName === "INPUT") {
+                saveSongsAfterDelay();
+            }
+        });
+
+        // ── Song list data ───────────────────────────────────────────────────
+        // Creating, loading and saving the song lists themselves (no UI).
+
+        function createSongList(name, songs = []) {
+            return { id: crypto.randomUUID(), name, songs };
+        }
+
+        function getCurrentList() {
+            return songLists.find(list => list.id === currentListId);
+        }
+
+        // Loads songLists and currentListId from local storage. If there are no saved lists yet, any songs saved
+        // in the legacy single "songs" array are migrated into a new "Default Song List".
+        function loadSongListsFromLocalStorage() {
+            const savedLists = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONG_LISTS_KEY));
+            if (Array.isArray(savedLists) && savedLists.length > 0) {
+                songLists = savedLists;
+            } else {
+                const legacySongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_LEGACY_SONGS_KEY));
+                const songs = Array.isArray(legacySongs) ? legacySongs : [];
+                console.debug(`Migrating ${songs.length} legacy songs into "${DEFAULT_SONG_LIST_NAME}"`);
+                songLists = [createSongList(DEFAULT_SONG_LIST_NAME, songs)];
+                // save right away so the new list keeps the same id on future page loads. Note we deliberately do
+                // NOT update the save time, as the songs themselves have not changed. The legacy key is left in
+                // place for now for rollback safety.
+                saveSongListsToLocalStorage();
+            }
+
+            currentListId = localStorage.getItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY);
+            selectFirstListIfCurrentIsMissing();
+        }
+
+        // Falls back to the first list if nothing is selected yet, or the selected list no longer exists
+        function selectFirstListIfCurrentIsMissing() {
+            if (!getCurrentList()) {
+                currentListId = songLists[0].id;
+                localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
+            }
+        }
+
+        function saveSongListsToLocalStorage() {
+            localStorage.setItem(LOCAL_STORAGE_SONG_LISTS_KEY, JSON.stringify(songLists));
+        }
+
+        // Saves all song lists after any change to them: to local storage with a new save time, and to Google Drive
+        function persistSongLists() {
+            const saveTime = new Date().toISOString();
+            saveSongListsToLocalStorage();
+            localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
+            // there is something to export unless all that's left is a single empty list
+            toggleExportButtonDisabled(!hasLocalData());
+
+            // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
+            saveToDrive(songLists, getBrowserId(), saveTime);
+        }
+
+        // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
+        function hasLocalData() {
+            return songLists.length > 1 || songLists[0].songs.length > 0;
+        }
+
+        // Returns true if both sets of lists have the same names and songs. List ids are ignored, because the
+        // same list can have different ids in different browsers (e.g. when each migrated legacy data separately).
+        function songListsHaveSameContent(listsA, listsB) {
+            const content = lists => JSON.stringify(lists.map(list => ({ name: list.name, songs: list.songs })));
+            return content(listsA) === content(listsB);
+        }
+
+        // ── List controls ────────────────────────────────────────────────────
+        // The song list dropdown and its Rename, New list and Delete buttons.
+
+        // Replaces the options in the song list dropdown with the current lists, and selects the current list
+        function renderListSelector() {
+            const select = document.getElementById("listSelect");
+            select.innerHTML = "";
+            songLists.forEach(list => {
+                // new Option() sets the text safely, so list names with characters like < or " display correctly
+                select.add(new Option(list.name, list.id, false, list.id === currentListId));
+            });
+
+            // there must always be at least one list, so the only list can't be deleted
+            const deleteButton = document.getElementById("deleteListBtn");
+            deleteButton.disabled = songLists.length === 1;
+            deleteButton.title = deleteButton.disabled ? "You can't delete your only song list" : "";
+
+            // the move control in each song row lists the other lists, so it needs updating too
+            document.getElementById("songTable").classList.toggle("single-list", songLists.length === 1);
+            document.querySelectorAll("#songTable tbody .move-control select").forEach(fillMoveSelect);
+        }
+
+        // Shows the given list in the song table, and remembers it as the selected list in this browser
+        function switchToList(listId) {
+            // any edits still waiting to be saved belong to the list we're switching away from, so save them first
+            savePendingEdits();
+            // a running practice timer (and any picked song shown) belongs to the old list, so stop it
+            stopPracticeTimer();
+
+            currentListId = listId;
+            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
+            renderListSelector();
+            renderSongTable(getCurrentList().songs);
+        }
+
+        // Asks the user for a list name, and returns it trimmed, or null if they cancelled, left it blank, or chose a name
+        // another list already has (ignoring case). When renaming, pass the list being renamed: its current name is
+        // filled in, and it is not counted as a duplicate of itself (so e.g. changing only the case is allowed).
+        function promptForListName(message, listBeingRenamed = null) {
+            const name = prompt(message, listBeingRenamed ? listBeingRenamed.name : "");
+            if (name === null || name.trim() === "") {
+                return null;
+            }
+            const trimmedName = name.trim();
+            const isDuplicate = songLists.some(list =>
+                list !== listBeingRenamed && list.name.toLowerCase() === trimmedName.toLowerCase());
+            if (isDuplicate) {
+                alert(`There is already a song list named "${trimmedName}".`);
+                return null;
+            }
+            return trimmedName;
+        }
+
+        function createNewList() {
+            const name = promptForListName("Enter a name for the new song list:");
+            if (name === null) {
+                return;
+            }
+
+            const newList = createSongList(name);
+            songLists.push(newList);
+            // save only once, so two Drive saves can't arrive out of order. If there are edits still waiting to be
+            // saved, saving them (into the list being switched away from, which is still current) saves the new
+            // list too.
+            if (!savePendingEdits()) {
+                persistSongLists();
+            }
+            switchToList(newList.id);
+        }
+
+        function renameCurrentList() {
+            const currentList = getCurrentList();
+            const name = promptForListName("Enter a new name for this song list:", currentList);
+            if (name === null || name === currentList.name) {
+                return;
+            }
+
+            currentList.name = name;
+            persistSongLists();
+            renderListSelector();
+        }
+
+        function deleteCurrentList() {
+            if (songLists.length === 1) {
+                // normally can't happen, as the delete button is disabled when there is only one list
+                return;
+            }
+            const currentList = getCurrentList();
+            const songCount = currentList.songs.length;
+            const songsText = songCount === 0 ? "" : ` and its ${songCount === 1 ? "1 song" : `${songCount} songs`}`;
+            if (!confirm(`Are you sure you want to delete the song list "${currentList.name}"${songsText}? This cannot be undone.`)) {
+                return;
+            }
+
+            // any edits still waiting to be saved belong to the list being deleted, so they are no longer needed
+            cancelPendingEdits();
+            songLists = songLists.filter(list => list !== currentList);
+            persistSongLists();
+            switchToList(songLists[0].id);
+        }
+
+        // ── Song table ───────────────────────────────────────────────────────
+        // The rows of songs for the current list: drawing, adding, removing, moving and saving them.
+
+        // Replaces all rows in the song table with the given songs. If there are no songs, a single empty row is added.
+        function renderSongTable(songs) {
+            const tableBody = document.querySelector("#songTable tbody");
+            tableBody.innerHTML = "";
+            if (songs.length === 0) {
+                addSongRow();
+            } else {
+                songs.forEach(song => addSongRow(song.name, song.priority, true /* initial load */));
+            }
+            toggleExportButtonDisabled(!hasLocalData());
+        }
+
+        function addSongRow(song = "", priority = 1, initialLoad = false) {
+            const tableBody = document.querySelector("#songTable tbody");
+            const row = document.createElement("tr");
+
+            row.innerHTML = `
+                <td><input type="text" class="song-name" placeholder="Song name"></td>
+                <td><input type="number" class="priority" min="1" max="100"></td>
+                <td class="row-actions">
+                    <span class="move-control">
+                        <!-- the button is only the visible face: clicks go to the select laid on top of it -->
+                        <button class="move-btn" tabindex="-1" aria-hidden="true"><span class="move-icon">⇄</span></button>
+                        <select title="Move this song to another list" aria-label="Move this song to another list" onchange="moveSongRow(this)"></select>
+                    </span>
+                    <button class="delete-btn" onclick="removeSongRow(this)">✖</button>
+                </td>
+            `;
+            // the values are set here rather than in the HTML above, so that song names containing characters like
+            // " or < are kept exactly as typed (and can never be treated as HTML)
+            row.querySelector(".song-name").value = song;
+            row.querySelector(".priority").value = priority;
+            fillMoveSelect(row.querySelector(".move-control select"));
+
+            // Set focus to the newly added song text box if we're NOT doing an initial load from local storage.
+            // requestAnimationFrame ensures the DOM updates have been made before we try to set focus.
+            if (!initialLoad) {
+                requestAnimationFrame(() => row.querySelector(".song-name").focus());
+            }
+
+            tableBody.appendChild(row);
+        }
+
+        // Returns { name, priority } from the text boxes of a song row. The name is trimmed, and may be blank.
+        function getSongFromRow(row) {
+            const name = row.querySelector(".song-name").value.trim();
+            const priority = parseInt(row.querySelector(".priority").value, 10);
+            return { name, priority };
+        }
+
+        function removeSongRow(button) {
+            button.closest('tr').remove();
+            saveSongs();
+        }
+
+        // Fills a song row's move dropdown with every list except the current one. The first option is only a heading,
+        // and stays selected until the user picks a list.
+        function fillMoveSelect(select) {
+            select.innerHTML = "";
+            const heading = new Option("Move to list:", "", true, true);
+            heading.disabled = true;
+            select.add(heading);
+            songLists.filter(list => list.id !== currentListId).forEach(list => {
+                select.add(new Option(list.name, list.id));
+            });
+        }
+
+        // Called when a list is picked in a song row's move dropdown. Moves the song, with its current (possibly not
+        // yet saved) name and priority, to the end of the picked list, and removes the row from the current list.
+        function moveSongRow(select) {
+            const row = select.closest("tr");
+            const song = getSongFromRow(row);
+            const targetList = songLists.find(list => list.id === select.value);
+            if (!song.name || !targetList) {
+                // a row with no name isn't a saved song, so there's nothing to move
+                select.selectedIndex = 0;
+                return;
+            }
+
+            targetList.songs.push(song);
+            row.remove();
+            // saving the table also saves the target list, so this is a single save that covers both lists
+            saveSongs();
+            showToast(`Moved "${song.name}" to ${targetList.name}`);
+        }
+
+        function saveSongs() {
+            // While rebuilding the table from Drive data, skip - we don't want partial
+            // saves to localStorage or spurious Drive writes during the load.
+            if (isLoadingFromDrive) return;
+
+            // this saves everything in the table, so any delayed save that is still waiting is no longer needed
+            cancelPendingEdits();
+
+            const rows = document.querySelectorAll("#songTable tbody tr");
+            const songs = [];
+
+            rows.forEach(row => {
+                const song = getSongFromRow(row);
+                if (song.name) {
+                    songs.push(song);
+                }
+            });
+
+            console.debug(`Saving ${songs.length} songs to local storage`);
+            getCurrentList().songs = songs;
+            persistSongLists();
+        }
+
+        function saveSongsAfterDelay() {
+            clearTimeout(debounceId);
+            debounceId = setTimeout(saveSongs, 4000);
+        }
+
+        // Saves right away if there are edits still waiting for the delayed save, otherwise does nothing.
+        // Returns true if it saved.
+        function savePendingEdits() {
+            if (debounceId === null) {
+                return false;
+            }
+            saveSongs();
+            return true;
+        }
+
+        // Discards any edits still waiting for the delayed save
+        function cancelPendingEdits() {
+            clearTimeout(debounceId);
+            debounceId = null;
+        }
+
+        // ── Picking songs and the practice timer ─────────────────────────────
+
+        function pickSong() {
+            const rows = document.querySelectorAll("#songTable tbody tr");
+            const songs = [];
+
+            rows.forEach(row => {
+                const { name, priority } = getSongFromRow(row);
+                if (name && priority > 0) {
+                    songs.push({ name, weight: priority });
+                }
+            });
+
+            if (songs.length === 0) {
+                document.getElementById("result").textContent = "No songs to choose from!";
+                return;
+            }
+
+            selectedSong = weightedRandomChoice(songs);
+            document.getElementById("result").textContent = `You should practice "${selectedSong}"`;
+        }
+
+        function weightedRandomChoice(items) {
+            const weightedList = items.flatMap(item => Array(item.weight).fill(item.name));
+            return weightedList[getRandomInt(weightedList.length)];
+        }
+
+        function getRandomInt(maxExclusive) {
+            return Math.floor(Math.random() * maxExclusive);
+        }
+
+        function startPracticeTimer() {
+            const minutesText = prompt("Enter the number of minutes to practice a song:");
+            if (!minutesText) {
+                // if user clicked cancel minutesText will be null, or if they left the textbox blank just ignore it
+                return
+            }
+            const minutes = parseInt(minutesText.trim(), 10);
+            if (isNaN(minutes) || minutes <= 0) {
+                alert("Please enter a valid number of minutes.");
+                return;
+            }
+
+            stopPracticeTimer();
+
+            pickSong();
+            practiceEndTime = new Date().getTime() + minutes * 60000;
+            updateCountdown();
+
+            practiceTimer = setInterval(() => {
+                if (new Date().getTime() >= practiceEndTime) {
+                    document.getElementById('bellSound').play();
+                    pickSong();
+                    practiceEndTime = new Date().getTime() + minutes * 60000;
+                }
+                updateCountdown();
+            }, 1000);
+
+            document.getElementById("timer-controls").innerHTML = `<button class="stop-timer-btn" onclick="stopPracticeTimer()">Stop Timer</button>`;
+        }
+
+        function updateCountdown() {
+            const remainingTime = practiceEndTime - new Date().getTime();
+            if (remainingTime > 0) {
+                const minutes = Math.floor(remainingTime / 60000);
+                const seconds = Math.floor((remainingTime % 60000) / 1000);
+                document.getElementById("result").textContent = `You should practice "${selectedSong}" for the next ${minutes > 0 ? `${minutes}:${seconds < 10 ? '0' : ''}${seconds} minutes` : `${seconds} seconds`}`;
+            }
+        }
+
+        function stopPracticeTimer() {
+            if (practiceTimer) {
+                clearInterval(practiceTimer);
+            }
+            practiceTimer = null;
+            document.getElementById("result").textContent = "";
+            document.getElementById("timer-controls").innerHTML = "";
+        }
+
+        // ── Export and import ────────────────────────────────────────────────
+        // The "Export all lists" button emails a link containing all song lists, which can be opened in another
+        // browser to copy them there (mainly for users who don't sync with Google Drive). The lists are stored in
+        // the link's songLists parameter as URL-safe base64, which survives being put in an email unchanged.
+        const URL_PARAM_SONG_LISTS = "songLists";
+
+        // Encodes text (including any unicode characters) as URL-safe base64: only letters, digits, - and _
+        function encodeBase64Url(text) {
+            const bytes = new TextEncoder().encode(text);
+            const binary = Array.from(bytes, byte => String.fromCharCode(byte)).join("");
+            return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        }
+
+        function decodeBase64Url(encoded) {
+            const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+            const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+            return new TextDecoder().decode(bytes);
+        }
+
+        function exportAllLists() {
+            // make sure the very latest edits are included
+            savePendingEdits();
+
+            // list ids are left out to keep the link short, as the importing browser creates its own
+            const exportedLists = songLists.map(list => ({ name: list.name, songs: list.songs }));
+            const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodeBase64Url(JSON.stringify(exportedLists))}`;
+            const subject = "Your saved song lists from Practice Roulette";
+            const body = `Open this link in a new browser window to transfer your song lists:\n\n${link}`;
+            const mailtoLink = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+            window.open(mailtoLink, "_blank");
+        }
+
+        // Returns true if the data from an export link has the expected shape: a non-empty array of lists, each with
+        // a name and an array of songs that each have a name
+        function isValidExportedLists(lists) {
+            return Array.isArray(lists) && lists.length > 0 && lists.every(list =>
+                typeof list.name === "string" && Array.isArray(list.songs) &&
+                list.songs.every(song => typeof song.name === "string"));
+        }
+
+        // If the page was opened from an export link, replaces all song lists in this browser with the ones in the
+        // link (asking first, unless this browser has no data yet)
+        function importSongListsFromUrl() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const encodedLists = urlParams.get(URL_PARAM_SONG_LISTS);
+            if (encodedLists === null) {
+                return;
+            }
+
+            // remove the lists from the address bar whatever happens next, so that reloading doesn't import again
+            urlParams.delete(URL_PARAM_SONG_LISTS);
+            const remainingQuery = urlParams.toString();
+            history.replaceState(null, "", window.location.pathname + (remainingQuery ? `?${remainingQuery}` : "") + window.location.hash);
+
+            let importedLists = null;
+            try {
+                importedLists = JSON.parse(decodeBase64Url(encodedLists));
+            } catch (e) {
+                console.warn("Could not decode song lists in URL:", e);
+            }
+            if (!isValidExportedLists(importedLists)) {
+                alert("The song lists in this link could not be read, so nothing was imported.");
+                return;
+            }
+
+            const listsText = count => count === 1 ? "1 song list" : `${count} song lists`;
+            if (hasLocalData() && !confirm(`This will replace your ${listsText(songLists.length)} in this browser with the ${listsText(importedLists.length)} from the link. Continue?`)) {
+                return;
+            }
+
+            savePendingEdits();
+            songLists = importedLists.map(list =>
+                createSongList(list.name, list.songs.map(song => ({ name: song.name, priority: song.priority }))));
+            currentListId = songLists[0].id;
+            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
+            // counts as a change like any other edit, so a later Google Drive sync doesn't replace it with older data
+            persistSongLists();
+            renderListSelector();
+            renderSongTable(getCurrentList().songs);
+            showToast(`Imported ${listsText(songLists.length)}`);
+        }
+
+        // ── Google Drive: connection (GIS Implicit Flow) ─────────────────────
+        // Connecting, disconnecting and the Google Drive button in the header.
 
         const GDRIVE_CLIENT_ID = '59410403128-mnv8oiulg6n64vpio6p5gfird2u4n51b.apps.googleusercontent.com';
         const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
@@ -388,11 +896,6 @@
                 <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
                 <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
             </svg>`;
-
-        let gdriveTokenClient = null;
-        let isLoadingGDriveAccessToken = false;
-        let gdriveFileId = null;      // cached to avoid repeated Drive list calls - ID of where songs.json is saved
-        let isLoadingFromDrive = false; // state/guard field to prevent race condition while loading from drive
 
         // GDrive connection state
         const GDRIVE_CONNECTION_STATE_NOT_READY = 'not_ready';
@@ -543,7 +1046,8 @@
 
         }
 
-        // ── Drive API Calls ───────────────────────────────────────────────────
+        // ── Google Drive: syncing song lists ─────────────────────────────────
+        // Reading and writing the song lists file in Drive's hidden app data folder.
 
         async function syncWithDriveAndRefreshUI() {
             // this method is called only on handleGDriveToken - so when we connect to GDrive
@@ -726,299 +1230,6 @@
             }
         }
 
-        // ── App State ─────────────────────────────────────────────────────────
-
-        let practiceTimer = null;
-        let practiceEndTime = null;
-        let selectedSong = "";
-
-        // ── Song Lists ────────────────────────────────────────────────────────
-
-        const DEFAULT_SONG_LIST_NAME = "Default Song List";
-
-        let songLists = [];      // all song lists, each { id, name, songs: [{ name, priority }] }
-        let currentListId = null; // id of the list currently shown in the song table
-
-        function createSongList(name, songs = []) {
-            return { id: crypto.randomUUID(), name, songs };
-        }
-
-        function getCurrentList() {
-            return songLists.find(list => list.id === currentListId);
-        }
-
-        // Loads songLists and currentListId from local storage. If there are no saved lists yet, any songs saved
-        // in the legacy single "songs" array are migrated into a new "Default Song List".
-        function loadSongListsFromLocalStorage() {
-            const savedLists = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONG_LISTS_KEY));
-            if (Array.isArray(savedLists) && savedLists.length > 0) {
-                songLists = savedLists;
-            } else {
-                const legacySongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_LEGACY_SONGS_KEY));
-                const songs = Array.isArray(legacySongs) ? legacySongs : [];
-                console.debug(`Migrating ${songs.length} legacy songs into "${DEFAULT_SONG_LIST_NAME}"`);
-                songLists = [createSongList(DEFAULT_SONG_LIST_NAME, songs)];
-                // save right away so the new list keeps the same id on future page loads. Note we deliberately do
-                // NOT update the save time, as the songs themselves have not changed. The legacy key is left in
-                // place for now for rollback safety.
-                saveSongListsToLocalStorage();
-            }
-
-            currentListId = localStorage.getItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY);
-            selectFirstListIfCurrentIsMissing();
-        }
-
-        // Falls back to the first list if nothing is selected yet, or the selected list no longer exists
-        function selectFirstListIfCurrentIsMissing() {
-            if (!getCurrentList()) {
-                currentListId = songLists[0].id;
-                localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
-            }
-        }
-
-        function saveSongListsToLocalStorage() {
-            localStorage.setItem(LOCAL_STORAGE_SONG_LISTS_KEY, JSON.stringify(songLists));
-        }
-
-        // Saves all song lists after any change to them: to local storage with a new save time, and to Google Drive
-        function persistSongLists() {
-            const saveTime = new Date().toISOString();
-            saveSongListsToLocalStorage();
-            localStorage.setItem(LOCAL_STORAGE_SAVE_TIME_KEY, saveTime);
-            // there is something to export unless all that's left is a single empty list
-            toggleExportButtonDisabled(!hasLocalData());
-
-            // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
-            saveToDrive(songLists, getBrowserId(), saveTime);
-        }
-
-        // Replaces the options in the song list dropdown with the current lists, and selects the current list
-        function renderListSelector() {
-            const select = document.getElementById("listSelect");
-            select.innerHTML = "";
-            songLists.forEach(list => {
-                // new Option() sets the text safely, so list names with characters like < or " display correctly
-                select.add(new Option(list.name, list.id, false, list.id === currentListId));
-            });
-
-            // there must always be at least one list, so the only list can't be deleted
-            const deleteButton = document.getElementById("deleteListBtn");
-            deleteButton.disabled = songLists.length === 1;
-            deleteButton.title = deleteButton.disabled ? "You can't delete your only song list" : "";
-
-            // the move control in each song row lists the other lists, so it needs updating too
-            document.getElementById("songTable").classList.toggle("single-list", songLists.length === 1);
-            document.querySelectorAll("#songTable tbody .move-control select").forEach(fillMoveSelect);
-        }
-
-        // Fills a song row's move dropdown with every list except the current one. The first option is only a heading,
-        // and stays selected until the user picks a list.
-        function fillMoveSelect(select) {
-            select.innerHTML = "";
-            const heading = new Option("Move to list:", "", true, true);
-            heading.disabled = true;
-            select.add(heading);
-            songLists.filter(list => list.id !== currentListId).forEach(list => {
-                select.add(new Option(list.name, list.id));
-            });
-        }
-
-        // Shows the given list in the song table, and remembers it as the selected list in this browser
-        function switchToList(listId) {
-            // any edits still waiting to be saved belong to the list we're switching away from, so save them first
-            savePendingEdits();
-            // a running practice timer (and any picked song shown) belongs to the old list, so stop it
-            stopPracticeTimer();
-
-            currentListId = listId;
-            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
-            renderListSelector();
-            renderSongTable(getCurrentList().songs);
-        }
-
-        // Asks the user for a list name, and returns it trimmed, or null if they cancelled, left it blank, or chose a name
-        // another list already has (ignoring case). When renaming, pass the list being renamed: its current name is
-        // filled in, and it is not counted as a duplicate of itself (so e.g. changing only the case is allowed).
-        function promptForListName(message, listBeingRenamed = null) {
-            const name = prompt(message, listBeingRenamed ? listBeingRenamed.name : "");
-            if (name === null || name.trim() === "") {
-                return null;
-            }
-            const trimmedName = name.trim();
-            const isDuplicate = songLists.some(list =>
-                list !== listBeingRenamed && list.name.toLowerCase() === trimmedName.toLowerCase());
-            if (isDuplicate) {
-                alert(`There is already a song list named "${trimmedName}".`);
-                return null;
-            }
-            return trimmedName;
-        }
-
-        function createNewList() {
-            const name = promptForListName("Enter a name for the new song list:");
-            if (name === null) {
-                return;
-            }
-
-            const newList = createSongList(name);
-            songLists.push(newList);
-            // save only once, so two Drive saves can't arrive out of order. If there are edits still waiting to be
-            // saved, saving them (into the list being switched away from, which is still current) saves the new
-            // list too.
-            if (!savePendingEdits()) {
-                persistSongLists();
-            }
-            switchToList(newList.id);
-        }
-
-        function renameCurrentList() {
-            const currentList = getCurrentList();
-            const name = promptForListName("Enter a new name for this song list:", currentList);
-            if (name === null || name === currentList.name) {
-                return;
-            }
-
-            currentList.name = name;
-            persistSongLists();
-            renderListSelector();
-        }
-
-        function deleteCurrentList() {
-            if (songLists.length === 1) {
-                // normally can't happen, as the delete button is disabled when there is only one list
-                return;
-            }
-            const currentList = getCurrentList();
-            const songCount = currentList.songs.length;
-            const songsText = songCount === 0 ? "" : ` and its ${songCount === 1 ? "1 song" : `${songCount} songs`}`;
-            if (!confirm(`Are you sure you want to delete the song list "${currentList.name}"${songsText}? This cannot be undone.`)) {
-                return;
-            }
-
-            // any edits still waiting to be saved belong to the list being deleted, so they are no longer needed
-            cancelPendingEdits();
-            songLists = songLists.filter(list => list !== currentList);
-            persistSongLists();
-            switchToList(songLists[0].id);
-        }
-
-        // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
-        function hasLocalData() {
-            return songLists.length > 1 || songLists[0].songs.length > 0;
-        }
-
-        // Returns true if both sets of lists have the same names and songs. List ids are ignored, because the
-        // same list can have different ids in different browsers (e.g. when each migrated legacy data separately).
-        function songListsHaveSameContent(listsA, listsB) {
-            const content = lists => JSON.stringify(lists.map(list => ({ name: list.name, songs: list.songs })));
-            return content(listsA) === content(listsB);
-        }
-
-        // Replaces all rows in the song table with the given songs. If there are no songs, a single empty row is added.
-        function renderSongTable(songs) {
-            const tableBody = document.querySelector("#songTable tbody");
-            tableBody.innerHTML = "";
-            if (songs.length === 0) {
-                addSongRow();
-            } else {
-                songs.forEach(song => addSongRow(song.name, song.priority, true /* initial load */));
-            }
-            toggleExportButtonDisabled(!hasLocalData());
-        }
-
-        window.onload = function() {
-            loadSongListsFromLocalStorage();
-            renderListSelector();
-            renderSongTable(getCurrentList().songs);
-
-            // done after showing the current lists, so they are visible behind the "replace your lists?" question
-            importSongListsFromUrl();
-        };
-
-        // ── Export and Import ─────────────────────────────────────────────────
-
-        // The "Export all lists" button emails a link containing all song lists, which can be opened in another
-        // browser to copy them there (mainly for users who don't sync with Google Drive). The lists are stored in
-        // the link's songLists parameter as URL-safe base64, which survives being put in an email unchanged.
-        const URL_PARAM_SONG_LISTS = "songLists";
-
-        // Encodes text (including any unicode characters) as URL-safe base64: only letters, digits, - and _
-        function encodeBase64Url(text) {
-            const bytes = new TextEncoder().encode(text);
-            const binary = Array.from(bytes, byte => String.fromCharCode(byte)).join("");
-            return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-        }
-
-        function decodeBase64Url(encoded) {
-            const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
-            const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-            return new TextDecoder().decode(bytes);
-        }
-
-        function exportAllLists() {
-            // make sure the very latest edits are included
-            savePendingEdits();
-
-            // list ids are left out to keep the link short, as the importing browser creates its own
-            const exportedLists = songLists.map(list => ({ name: list.name, songs: list.songs }));
-            const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodeBase64Url(JSON.stringify(exportedLists))}`;
-            const subject = "Your saved song lists from Practice Roulette";
-            const body = `Open this link in a new browser window to transfer your song lists:\n\n${link}`;
-            const mailtoLink = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-
-            window.open(mailtoLink, "_blank");
-        }
-
-        // Returns true if the data from an export link has the expected shape: a non-empty array of lists, each with
-        // a name and an array of songs that each have a name
-        function isValidExportedLists(lists) {
-            return Array.isArray(lists) && lists.length > 0 && lists.every(list =>
-                typeof list.name === "string" && Array.isArray(list.songs) &&
-                list.songs.every(song => typeof song.name === "string"));
-        }
-
-        // If the page was opened from an export link, replaces all song lists in this browser with the ones in the
-        // link (asking first, unless this browser has no data yet)
-        function importSongListsFromUrl() {
-            const urlParams = new URLSearchParams(window.location.search);
-            const encodedLists = urlParams.get(URL_PARAM_SONG_LISTS);
-            if (encodedLists === null) {
-                return;
-            }
-
-            // remove the lists from the address bar whatever happens next, so that reloading doesn't import again
-            urlParams.delete(URL_PARAM_SONG_LISTS);
-            const remainingQuery = urlParams.toString();
-            history.replaceState(null, "", window.location.pathname + (remainingQuery ? `?${remainingQuery}` : "") + window.location.hash);
-
-            let importedLists = null;
-            try {
-                importedLists = JSON.parse(decodeBase64Url(encodedLists));
-            } catch (e) {
-                console.warn("Could not decode song lists in URL:", e);
-            }
-            if (!isValidExportedLists(importedLists)) {
-                alert("The song lists in this link could not be read, so nothing was imported.");
-                return;
-            }
-
-            const listsText = count => count === 1 ? "1 song list" : `${count} song lists`;
-            if (hasLocalData() && !confirm(`This will replace your ${listsText(songLists.length)} in this browser with the ${listsText(importedLists.length)} from the link. Continue?`)) {
-                return;
-            }
-
-            savePendingEdits();
-            songLists = importedLists.map(list =>
-                createSongList(list.name, list.songs.map(song => ({ name: song.name, priority: song.priority }))));
-            currentListId = songLists[0].id;
-            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
-            // counts as a change like any other edit, so a later Google Drive sync doesn't replace it with older data
-            persistSongLists();
-            renderListSelector();
-            renderSongTable(getCurrentList().songs);
-            showToast(`Imported ${listsText(songLists.length)}`);
-        }
-
         function getBrowserId() {
             // we store a unique ID for this browser in local storage - this is used to help deal with race conditions
             // if a user is syncing to Google Drive from multiple browsers
@@ -1030,202 +1241,9 @@
             return browserId;
         }
 
-        function addSongRow(song = "", priority = 1, initialLoad = false) {
-            const tableBody = document.querySelector("#songTable tbody");
-            const row = document.createElement("tr");
-
-            row.innerHTML = `
-                <td><input type="text" class="song-name" placeholder="Song name"></td>
-                <td><input type="number" class="priority" min="1" max="100"></td>
-                <td class="row-actions">
-                    <span class="move-control">
-                        <!-- the button is only the visible face: clicks go to the select laid on top of it -->
-                        <button class="move-btn" tabindex="-1" aria-hidden="true"><span class="move-icon">⇄</span></button>
-                        <select title="Move this song to another list" aria-label="Move this song to another list" onchange="moveSongRow(this)"></select>
-                    </span>
-                    <button class="delete-btn" onclick="removeSongRow(this)">✖</button>
-                </td>
-            `;
-            // the values are set here rather than in the HTML above, so that song names containing characters like
-            // " or < are kept exactly as typed (and can never be treated as HTML)
-            row.querySelector(".song-name").value = song;
-            row.querySelector(".priority").value = priority;
-            fillMoveSelect(row.querySelector(".move-control select"));
-
-            // Set focus to the newly added song text box if we're NOT doing an initial load from local storage.
-            // requestAnimationFrame ensures the DOM updates have been made before we try to set focus.
-            if (!initialLoad) {
-                requestAnimationFrame(() => row.querySelector(".song-name").focus());
-            }
-
-            tableBody.appendChild(row);
-        }
-
-        // Returns { name, priority } from the text boxes of a song row. The name is trimmed, and may be blank.
-        function getSongFromRow(row) {
-            const name = row.querySelector(".song-name").value.trim();
-            const priority = parseInt(row.querySelector(".priority").value, 10);
-            return { name, priority };
-        }
-
-        // Called when a list is picked in a song row's move dropdown. Moves the song, with its current (possibly not
-        // yet saved) name and priority, to the end of the picked list, and removes the row from the current list.
-        function moveSongRow(select) {
-            const row = select.closest("tr");
-            const song = getSongFromRow(row);
-            const targetList = songLists.find(list => list.id === select.value);
-            if (!song.name || !targetList) {
-                // a row with no name isn't a saved song, so there's nothing to move
-                select.selectedIndex = 0;
-                return;
-            }
-
-            targetList.songs.push(song);
-            row.remove();
-            // saving the table also saves the target list, so this is a single save that covers both lists
-            saveSongs();
-            showToast(`Moved "${song.name}" to ${targetList.name}`);
-        }
-
-        function removeSongRow(button) {
-            button.closest('tr').remove();
-            saveSongs();
-        }
-
-        function pickSong() {
-            const rows = document.querySelectorAll("#songTable tbody tr");
-            const songs = [];
-
-            rows.forEach(row => {
-                const { name, priority } = getSongFromRow(row);
-                if (name && priority > 0) {
-                    songs.push({ name, weight: priority });
-                }
-            });
-
-            if (songs.length === 0) {
-                document.getElementById("result").textContent = "No songs to choose from!";
-                return;
-            }
-
-            selectedSong = weightedRandomChoice(songs);
-            document.getElementById("result").textContent = `You should practice "${selectedSong}"`;
-        }
-
-        function getRandomInt(maxExclusive) {
-            return Math.floor(Math.random() * maxExclusive);
-        }
-
-        function weightedRandomChoice(items) {
-            const weightedList = items.flatMap(item => Array(item.weight).fill(item.name));
-            return weightedList[getRandomInt(weightedList.length)];
-        }
-
-        function saveSongs() {
-            // While rebuilding the table from Drive data, skip - we don't want partial
-            // saves to localStorage or spurious Drive writes during the load.
-            if (isLoadingFromDrive) return;
-
-            // this saves everything in the table, so any delayed save that is still waiting is no longer needed
-            cancelPendingEdits();
-
-            const rows = document.querySelectorAll("#songTable tbody tr");
-            const songs = [];
-
-            rows.forEach(row => {
-                const song = getSongFromRow(row);
-                if (song.name) {
-                    songs.push(song);
-                }
-            });
-
-            console.debug(`Saving ${songs.length} songs to local storage`);
-            getCurrentList().songs = songs;
-            persistSongLists();
-        }
-
-        // Save songs on input change, but only after there has been no changes for 4 seconds
-        // This prevents saving on every single keystroke, which is especially a problem that can
-        // cause race conditions when saving to Google Drive
-        let debounceId = null;
-        function saveSongsAfterDelay() {
-            clearTimeout(debounceId);
-            debounceId = setTimeout(saveSongs, 4000);
-        }
-
-        // Saves right away if there are edits still waiting for the delayed save, otherwise does nothing.
-        // Returns true if it saved.
-        function savePendingEdits() {
-            if (debounceId === null) {
-                return false;
-            }
-            saveSongs();
-            return true;
-        }
-
-        // Discards any edits still waiting for the delayed save
-        function cancelPendingEdits() {
-            clearTimeout(debounceId);
-            debounceId = null;
-        }
-        // Only the song name and priority text boxes trigger the delayed save. The move dropdown in each row also fires
-        // input events, but moving a song saves on its own (see moveSongRow).
-        document.querySelector("#songTable tbody").addEventListener('input', event => {
-            if (event.target.tagName === "INPUT") {
-                saveSongsAfterDelay();
-            }
-        });
-
-        function startPracticeTimer() {
-            const minutesText = prompt("Enter the number of minutes to practice a song:");
-            if (!minutesText) {
-                // if user clicked cancel minutesText will be null, or if they left the textbox blank just ignore it
-                return
-            }
-            const minutes = parseInt(minutesText.trim(), 10);
-            if (isNaN(minutes) || minutes <= 0) {
-                alert("Please enter a valid number of minutes.");
-                return;
-            }
-
-            stopPracticeTimer();
-
-            pickSong();
-            practiceEndTime = new Date().getTime() + minutes * 60000;
-            updateCountdown();
-
-            practiceTimer = setInterval(() => {
-                if (new Date().getTime() >= practiceEndTime) {
-                    document.getElementById('bellSound').play();
-                    pickSong();
-                    practiceEndTime = new Date().getTime() + minutes * 60000;
-                }
-                updateCountdown();
-            }, 1000);
-
-            document.getElementById("timer-controls").innerHTML = `<button class="stop-timer-btn" onclick="stopPracticeTimer()">Stop Timer</button>`;
-        }
-
-        function updateCountdown() {
-            const remainingTime = practiceEndTime - new Date().getTime();
-            if (remainingTime > 0) {
-                const minutes = Math.floor(remainingTime / 60000);
-                const seconds = Math.floor((remainingTime % 60000) / 1000);
-                document.getElementById("result").textContent = `You should practice "${selectedSong}" for the next ${minutes > 0 ? `${minutes}:${seconds < 10 ? '0' : ''}${seconds} minutes` : `${seconds} seconds`}`;
-            }
-        }
-
-        function stopPracticeTimer() {
-            if (practiceTimer) {
-                clearInterval(practiceTimer);
-            }
-            practiceTimer = null;
-            document.getElementById("result").textContent = "";
-            document.getElementById("timer-controls").innerHTML = "";
-        }
+        // ── Small UI helpers ─────────────────────────────────────────────────
 
         // Shows a short message at the bottom of the screen, which fades away after a few seconds
-        let toastTimeoutId = null;
         function showToast(message) {
             const toast = document.getElementById("toast");
             toast.textContent = message;
