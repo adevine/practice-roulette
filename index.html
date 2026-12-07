@@ -751,10 +751,14 @@
                 return;
             }
 
-            savePendingEdits();
             const newList = createSongList(name);
             songLists.push(newList);
-            persistSongLists();
+            // save only once, so two Drive saves can't arrive out of order. If there are edits still waiting to be
+            // saved, saving them (into the list being switched away from, which is still current) saves the new
+            // list too.
+            if (!savePendingEdits()) {
+                persistSongLists();
+            }
             switchToList(newList.id);
         }
 
@@ -936,11 +940,14 @@
             debounceId = setTimeout(saveSongs, 4000);
         }
 
-        // Saves right away if there are edits still waiting for the delayed save, otherwise does nothing
+        // Saves right away if there are edits still waiting for the delayed save, otherwise does nothing.
+        // Returns true if it saved.
         function savePendingEdits() {
-            if (debounceId !== null) {
-                saveSongs();
+            if (debounceId === null) {
+                return false;
             }
+            saveSongs();
+            return true;
         }
 
         // Discards any edits still waiting for the delayed save
