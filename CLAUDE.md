@@ -63,7 +63,7 @@ Planned commits, each small and self-contained, with tests:
 1. DONE (2ba68e1): CSV export, and remove the old export and import links.
     - The file is named e.g. `practice-roulette-2026-12-22.csv`.
     - Rename the button to "Export".
-2. DONE: CSV import, with a new "Import" button next to "Export". On phones, both are on a line below the practice buttons.
+2. DONE (54682ad): CSV import, with a new "Import" button next to "Export". Both have since moved to the list menu, see below.
     - Replaced lists keep their id. Songs with the same name in a replaced list keep their id. Files that are no longer used are deleted, but only after the new lists are saved.
     - A file the CSV mentions is looked for in the same song first, by its path and then by its name and type. Otherwise it's looked for by its path in the whole app, so that songs that were renamed or moved in the spreadsheet keep their files.
     - If a file ends up in two songs (e.g. because a list was renamed in the spreadsheet, so it's imported next to the old one), it's copied under a new id. Otherwise deleting one song would delete the other's file.
@@ -92,6 +92,14 @@ Known limitations:
 - Spreadsheet programs can change values when saving, e.g. turn a song named "3-4" into a date.
 
 To test by hand: opening the CSV in Excel, Numbers and Google Sheets and importing it again, exporting and importing a zip in Safari (including one that was unzipped and zipped again), and both on an iPhone.
+
+### In progress: a calmer user interface (started 2026-12-22)
+
+Goal: the page had become busy, with a bright button for everything. What's used most should stand out, and what's used rarely should be out of the way. Done between steps 2 and 3 of the new export and import. Each is its own commit, so they can be reviewed separately:
+
+1. DONE: A "..." menu (`#listMenu`) next to the song list dropdown, with New list, Rename and Delete for the current list, and Export and Import for all lists. It's a `<details>` element instead of a popover, so that it also works on older iPads.
+2. Quieter buttons in the song rows: plain grey icons without a background. ✖ turns red when pointed at, and 📎 is blue for songs that have attachments.
+3. Make the practice buttons stand out: "What should I practice now?" as the only solid button, with the timer button and "Add song" outlined.
 
 ### Done: song attachments (planned and finished 2026-12-22)
 

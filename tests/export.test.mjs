@@ -17,7 +17,7 @@ test("exporting to CSV", async t => {
         makeFile("score", "Score", "application/pdf")
     ]) });
 
-    await page.click(EXPORT_BUTTON);
+    await page.clickInListMenu(EXPORT_BUTTON);
     const { name, contents } = await page.waitForDownload();
     const today = await page.run(() => new Date().toLocaleDateString("sv")); // Swedish dates look like 2026-12-22
     await page.checkEqual("the file name has today's date", name, `practice-roulette-${today}.csv`);
@@ -29,7 +29,7 @@ test("exporting to CSV", async t => {
 
     await page.click(".song-name", 1);
     await page.type(" by Monti");
-    await page.click(EXPORT_BUTTON);
+    await page.clickInListMenu(EXPORT_BUTTON);
     await page.check("changes made just before exporting are included",
         (await page.waitForDownload()).contents.toString().includes("by Monti"));
 

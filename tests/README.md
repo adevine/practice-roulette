@@ -29,6 +29,7 @@ If Chrome isn't found, set the `CHROME_PATH` environment variable to where it is
 | File | What it covers |
 | --- | --- |
 | header.test.mjs | The ? button, and whether the header fits on every screen size |
+| list-menu.test.mjs | The ... menu next to the song list dropdown, and whether the buttons fit on every screen size |
 | songs.test.mjs | Data from older versions, and changing songs |
 | export.test.mjs | Exporting the song lists |
 | import.test.mjs | Importing song lists |

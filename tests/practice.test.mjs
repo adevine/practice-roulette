@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import { makeSongLists, openBrowser } from "./helpers.mjs";
 
-const PICK_BUTTON = ".actions-left button";
+const PICK_BUTTON = ".actions button";
 const LINKS = [
     { id: "video", type: "link", name: "Video", url: "https://example.com/" },
     { id: "bad", type: "link", name: "<b>Bad</b>", url: "javascript:alert(1)" }

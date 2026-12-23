@@ -198,6 +198,12 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             await sleep(50);
         },
 
+        // Opens the "..." menu next to the song list dropdown, and clicks one of its items
+        async clickInListMenu(selector) {
+            await page.click("#listMenu summary");
+            await page.click(selector);
+        },
+
         // Types into whatever has the focus
         type: text => send("Input.insertText", { text }),
 

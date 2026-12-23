@@ -25,7 +25,7 @@ test("importing an export in a new browser", async t => {
     songLists[0].songs.push({ id: "quote", name: "'=quoted", priority: 0, attachments: [{ ...LINK, name: "-minus" }] });
     await page.openWith({ songLists });
     const original = await listsWithoutIds(page);
-    await page.click("#exportBtn");
+    await page.clickInListMenu("#exportBtn");
     const { contents } = await page.waitForDownload();
 
     await page.openWith();
@@ -95,7 +95,7 @@ test("attached files", async t => {
     };
 
     let [png, jpg] = await setUp();
-    await page.click("#exportBtn");
+    await page.clickInListMenu("#exportBtn");
     await page.importFile("export.csv", (await page.waitForDownload()).contents);
     await page.checkEqual("importing an unchanged export keeps all files", [await fileIds(0, 0), await storedFileIds()], [[png, jpg], [png, jpg].sort()]);
 
@@ -219,22 +219,4 @@ test("with Google Drive", async t => {
         page.drive.attachmentNames(), [pageImage, copy].map(({ id }) => `attachment-${id}`).sort());
     await page.check("the deleted file was the other one", !page.drive.attachmentNames().includes(`attachment-${tone.id}`));
     await page.checkEqual("there are no errors in the page", page.errors, []);
-});
-
-test("the buttons fit on every screen size", async t => {
-    const page = await openBrowser(t);
-    await page.openWith({ songLists: makeSongLists() });
-    const problems = [];
-    for (const width of [320, 375, 430, 500, 501, 600, 768, 1100]) {
-        await page.setSize(width, 800);
-        const problem = await page.run(width => {
-            const buttons = [...document.querySelectorAll(".actions button")].map(button => button.getBoundingClientRect());
-            const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-            if (buttons.some(({ left, right }) => left < 0 || right > width)) return "off the screen";
-            if (buttons.some((a, i) => buttons.slice(i + 1).some(b => overlaps(a, b)))) return "overlap";
-            return null;
-        }, width);
-        if (problem) problems.push(`${width}px: ${problem}`);
-    }
-    await page.checkEqual("the practice, export and import buttons are on the screen and don't overlap", problems, []);
 });

@@ -147,7 +147,7 @@
         .delete-btn:hover {
             background-color: var(--red-hover);
         }
-        /* any disabled button in the main card or attachments panel, e.g. Delete with only one list, or Export with nothing to export */
+        /* any disabled button in the main card or attachments panel, e.g. while a file is being added */
         .container button:disabled,
         .container button:disabled:hover,
         #attachmentsDialog button:disabled,
@@ -160,7 +160,6 @@
         /* ── Song list selector row above the song table ─────────────────── */
         .list-controls {
             display: flex;
-            flex-wrap: wrap; /* lets the buttons drop below the dropdown on narrow screens */
             align-items: center;
             gap: 10px;
             margin-bottom: 10px;
@@ -168,9 +167,11 @@
         .list-controls label {
             font-weight: bold;
             color: #333;
+            white-space: nowrap;
         }
         .list-controls select {
             flex-grow: 1;
+            min-width: 0; /* lets it get narrower than the longest list name, so that everything fits on one line */
             padding: 8px;
             border: 1px solid #ccc;
             border-radius: 4px;
@@ -182,6 +183,72 @@
         }
         .list-btn:hover {
             background-color: var(--blue-hover);
+        }
+
+        /* the "..." menu next to the dropdown */
+        #listMenu {
+            position: relative; /* the menu items are placed relative to this */
+        }
+        #listMenu summary {
+            list-style: none; /* hides the triangle that browsers show by default */
+            width: 38px;
+            line-height: 33px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            font-size: 1.3em;
+            text-align: center;
+            color: #333;
+            cursor: pointer;
+            user-select: none;
+        }
+        #listMenu summary::-webkit-details-marker {
+            display: none; /* the same for older versions of Safari */
+        }
+        #listMenu summary:hover,
+        #listMenu[open] summary {
+            background-color: #eee;
+        }
+        .menu-items {
+            position: absolute;
+            top: calc(100% + 5px);
+            right: 0;
+            z-index: 1; /* keeps it above the song table */
+            width: 230px;
+            padding: 5px 0;
+            background-color: white;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+        }
+        .menu-items button {
+            display: block;
+            width: 100%;
+            padding: 11px 15px;
+            border-radius: 0;
+            background-color: transparent;
+            color: #333;
+            font-size: 15px;
+            text-align: left;
+            /* cuts off long list names with "..." */
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .menu-items button:hover {
+            background-color: #eee;
+        }
+        .menu-items #deleteListBtn:enabled {
+            color: var(--red-hover);
+        }
+        .container .menu-items button:disabled,
+        .container .menu-items button:disabled:hover {
+            background-color: transparent;
+            color: #aaa;
+        }
+        .menu-items hr {
+            margin: 5px 0;
+            border: none;
+            border-top: 1px solid #ddd;
         }
 
         /* ── Song table ──────────────────────────────────────────────────── */
@@ -408,22 +475,11 @@
         /* ── Buttons below the table, the picked song and the timer ──────── */
         .actions {
             display: flex;
-            justify-content: space-between; /* the practice buttons on the left, export and import on the right */
-            align-items: center;
+            justify-content: center;
+            gap: 10px;
             margin-top: 10px;
             border-top: 1px solid #ddd;
             padding-top: 10px;
-        }
-        .actions-left {
-            display: flex;
-            justify-content: center; /* Keeps these buttons centered */
-            gap: 10px;
-            flex-grow: 1;
-        }
-        .actions-right {
-            display: flex;
-            gap: 10px;
-            margin-left: 10px; /* keeps a gap from the practice buttons when the row is narrow */
         }
         .actions button {
             background-color: var(--blue);
@@ -490,14 +546,6 @@
 
         /* ── Phones ──────────────────────────────────────────────────────── */
         @media (max-width: 500px) {
-            .actions {
-                flex-direction: column; /* export and import go below the practice buttons */
-                gap: 10px;
-            }
-            .actions-right {
-                margin-left: 0;
-            }
-
             /* on phones, tighten up the song table to leave more room for song names: keep the priority box narrow
                (it only holds 1-100), and use less padding around cells and the buttons at the end of each row */
             .priority {
@@ -548,19 +596,31 @@
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
             Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.<br/>
-            Use 📎 to attach links, sheet music or audio files to a song.
+            Use 📎 to attach links, sheet music or audio files to a song.<br/>
+            Use the ⋯ menu to add, rename or delete song lists, and to export or import them.
         </p>
 
-        <!-- song list selector: chooses which list is shown in the table below, or creates a new list -->
+        <!-- song list selector: chooses which list is shown in the table below, with a menu to manage the lists -->
         <div class="list-controls">
             <label for="listSelect">Song list:</label>
             <select id="listSelect" onchange="switchToList(this.value)">
                 <!-- Options will be added dynamically here -->
             </select>
-            <button class="list-btn" onclick="renameCurrentList()">Rename</button>
-            <button class="list-btn" onclick="createNewList()">New list</button>
-            <!-- note the delete button is disabled in renderListSelector() when there is only one list -->
-            <button id="deleteListBtn" class="delete-btn" onclick="deleteCurrentList()">Delete</button>
+            <!-- the "..." menu, for things that aren't needed often. See "List menu" in the script for how it closes. -->
+            <details id="listMenu">
+                <summary title="More options for song lists" aria-label="More options for song lists">⋯</summary>
+                <div class="menu-items">
+                    <button id="newListBtn" onclick="createNewList()">New list</button>
+                    <!-- the name of the current list is added to these two in renderListSelector() -->
+                    <button id="renameListBtn" onclick="renameCurrentList()">Rename</button>
+                    <button id="deleteListBtn" onclick="deleteCurrentList()">Delete</button>
+                    <hr>
+                    <button id="exportBtn" onclick="exportAllLists()" title="Download all song lists as a CSV file, e.g. for a spreadsheet program">Export all lists</button>
+                    <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV file">Import lists</button>
+                </div>
+            </details>
+            <!-- the file picker itself is hidden, and opened by "Import lists" in the menu -->
+            <input type="file" id="importPicker" accept=".csv,text/csv" hidden onchange="importPickedFile()">
         </div>
 
         <table id="songTable">
@@ -584,16 +644,8 @@
         </table>
 
         <div class="actions">
-            <div class="actions-left">
-                <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
-                <button onclick="startPracticeTimer();">Start a practice timer</button>
-            </div>
-            <div class="actions-right">
-                <button id="exportBtn" onclick="exportAllLists();" title="Download all song lists as a CSV file, e.g. for a spreadsheet program">Export</button>
-                <!-- the file picker itself is hidden, and opened by the button -->
-                <input type="file" id="importPicker" accept=".csv,text/csv" hidden onchange="importPickedFile()">
-                <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV file">Import</button>
-            </div>
+            <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
+            <button onclick="startPracticeTimer();">Start a practice timer</button>
         </div>
         <p id="result"></p>
         <div id="pickedAttachments">
@@ -844,7 +896,7 @@
         }
 
         // ── List controls ────────────────────────────────────────────────────
-        // The song list dropdown and its Rename, New list and Delete buttons.
+        // The song list dropdown, and New list, Rename and Delete in the "..." menu next to it.
 
         // Replaces the options in the song list dropdown with the current lists, and selects the current list
         function renderListSelector() {
@@ -854,6 +906,11 @@
                 // new Option() sets the text safely, so list names with characters like < or " display correctly
                 select.add(new Option(list.name, list.id, false, list.id === currentListId));
             });
+
+            // the menu shows which list will be renamed or deleted
+            const { name } = getCurrentList();
+            document.getElementById("renameListBtn").textContent = `Rename "${name}"`;
+            document.getElementById("deleteListBtn").textContent = `Delete "${name}"`;
 
             // there must always be at least one list, so the only list can't be deleted
             const deleteButton = document.getElementById("deleteListBtn");
@@ -896,7 +953,7 @@
             return trimmedName;
         }
 
-        // Called by the "New list" button
+        // Called by "New list" in the menu
         function createNewList() {
             const name = promptForListName("Enter a name for the new song list:");
             if (name === null) {
@@ -914,7 +971,7 @@
             switchToList(newList.id);
         }
 
-        // Called by the "Rename" button: renames the list currently shown
+        // Called by "Rename" in the menu: renames the list currently shown
         function renameCurrentList() {
             const currentList = getCurrentList();
             const name = promptForListName("Enter a new name for this song list:", currentList);
@@ -927,7 +984,7 @@
             renderListSelector();
         }
 
-        // Called by the "Delete" button: deletes the list currently shown, then shows the first remaining list
+        // Called by "Delete" in the menu: deletes the list currently shown, then shows the first remaining list
         function deleteCurrentList() {
             if (songLists.length === 1) {
                 // normally can't happen, as the delete button is disabled when there is only one list
@@ -949,6 +1006,35 @@
             deleteAttachedFiles(currentList.songs.flatMap(song => song.attachments));
             switchToList(songLists[0].id);
         }
+
+        // ── List menu ────────────────────────────────────────────────────────
+        // The "..." menu next to the song list dropdown. It's a <details> element, so the browser opens and closes it when
+        // its button is used. The code here also closes it in the other ways that people expect from a menu.
+
+        const listMenu = document.getElementById("listMenu");
+
+        // Closes the menu, and puts the focus back on its button
+        function closeListMenu() {
+            listMenu.open = false;
+            listMenu.querySelector("summary").focus();
+        }
+
+        // When an item is chosen. "true" makes this run before the item's own onclick, which may move the focus elsewhere.
+        listMenu.querySelector(".menu-items").addEventListener("click", closeListMenu, true);
+
+        // When the user clicks or tabs to anything outside the menu
+        ["pointerdown", "focusin"].forEach(eventName => document.addEventListener(eventName, event => {
+            if (!listMenu.contains(event.target)) {
+                listMenu.open = false;
+            }
+        }));
+
+        // When the user presses Escape, wherever the focus is, as clicking a disabled item takes it out of the menu
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape" && listMenu.open) {
+                closeListMenu();
+            }
+        });
 
         // ── Song table ───────────────────────────────────────────────────────
         // The rows of songs for the current list: drawing, adding, removing, moving and saving them.
@@ -1648,13 +1734,13 @@
         }
 
         // ── Export ───────────────────────────────────────────────────────────
-        // The "Export" button downloads all song lists as a CSV file, which can be opened in a spreadsheet program. It has
+        // "Export all lists" in the menu downloads all song lists as a CSV file, which can be opened in a spreadsheet program. It has
         // one row for each song. The last cell has one line for each attachment of the song: its name, then " | ", then its
         // web address or file path.
 
         const CSV_COLUMNS = ["List", "Song", "Priority", "Attachments"];
 
-        // Called by the "Export" button
+        // Called by "Export all lists" in the menu
         function exportAllLists() {
             // make sure the very latest edits are included
             savePendingEdits();
@@ -1733,7 +1819,7 @@
         }
 
         // ── Import ───────────────────────────────────────────────────────────
-        // The "Import" button reads a CSV file made by "Export", possibly changed in a spreadsheet program. Its song lists
+        // "Import lists" in the menu reads a CSV file made by an export, possibly changed in a spreadsheet program. Its song lists
         // are added, or replace the lists with the same name. The steps are:
         //   1. readCsvRows turns the file into rows of cells
         //   2. readSongListsFromRows turns those into song lists, and checks that everything is valid
@@ -1743,7 +1829,7 @@
         // An error with a message for the user, saying why a file can't be imported
         class ImportError extends Error {}
 
-        // Called when a file has been chosen with the "Import" button
+        // Called when a file has been chosen with "Import lists" in the menu
         async function importPickedFile() {
             const picker = document.getElementById("importPicker");
             const [file] = picker.files;
@@ -2626,7 +2712,7 @@
             return `${count} ${noun}${count === 1 ? "" : "s"}`;
         }
 
-        // Enables the "Export" button unless there's nothing to export, i.e. all that's left is a single
+        // Enables "Export all lists" in the menu unless there's nothing to export, i.e. all that's left is a single
         // empty list. Called whenever the lists change or are redrawn.
         function updateExportButton() {
             document.getElementById("exportBtn").disabled = !hasLocalData();

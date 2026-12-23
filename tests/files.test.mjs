@@ -160,7 +160,7 @@ test("deleting files", async t => {
     await checkStoredFiles("deleting a song deletes only its own files", [photo]);
 
     await page.run(() => switchToList("jazz"));
-    await page.click("#deleteListBtn");
+    await page.clickInListMenu("#deleteListBtn");
     await checkStoredFiles("deleting a list deletes its files", []);
 
     await page.checkEqual("there are no errors in the page", page.errors, []);

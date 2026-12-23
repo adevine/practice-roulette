@@ -116,7 +116,7 @@ test("songs and their attachments", async t => {
     page.acceptDialogs = false;
     page.dialogs.length = 0;
     await page.click(".row-actions .delete-btn", 0);
-    await page.click("#deleteListBtn");
+    await page.clickInListMenu("#deleteListBtn");
     await page.checkEqual("deleting a song or list with attachments asks first, and says how many", page.dialogs, [
         'Are you sure you want to delete the song "Minuet" and its 2 attachments? This cannot be undone.',
         'Are you sure you want to delete the song list "Recital" and its 3 songs (with 3 attachments)? This cannot be undone.'
