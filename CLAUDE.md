@@ -48,7 +48,7 @@ Data shape:
 
 - Songs become `{ id, name, priority, attachments }`, where `id` comes from `crypto.randomUUID()`.
 - Attachments are `{ id, type: "link", name, url }`, or `{ id, type: "sheetMusic" | "audio", name, mimeType, size }` for files. They are saved with the song lists, in localStorage and `songs.json`.
-- File contents are never put in localStorage or `songs.json`. They go in an IndexedDB database named `practiceRoulette`, in an `attachmentFiles` store, by attachment id.
+- File contents are never put in localStorage or `songs.json`. They go in an IndexedDB database named `practiceRoulette`, in an `attachmentFiles` store, as `{ mimeType, contents }` by attachment id. The contents are an ArrayBuffer, because Safari can't store Blobs in private windows.
 - In Drive, each file is saved separately in the app data folder, named `attachment-<attachment id>`, so no Drive file ids need storing.
 - File contents never change after being added (only added or deleted), so they can't have edit conflicts.
 
@@ -67,19 +67,20 @@ Planned commits, each small and self-contained:
     - `songListsHaveSameContent` must ignore song ids, as browsers that migrated separately have different ones.
     - A row whose name is blank is currently dropped when saving. If its song has attachments, keep the last saved name instead.
     - Export only names and priorities, so links don't include attachments the other browser can't open.
-2. DONE: Links: the 📎 button and the attachments panel (a native `<dialog>`). Asks for confirmation before deleting a song that has attachments, and mentions attachments when deleting a list. The panel closes if the song table is redrawn, e.g. when a Drive sync replaces the lists. Attachments are always shown through `createAttachmentLink`, which checks the address with `parseWebAddress`.
-3. Files, stored in this browser only.
+2. DONE (b5800eb): Links: the 📎 button and the attachments panel (a native `<dialog>`). Asks for confirmation before deleting a song that has attachments, and mentions attachments when deleting a list. The panel closes if the song table is redrawn, e.g. when a Drive sync replaces the lists. Attachments are always shown through `createAttachmentElement`, which checks the address with `parseWebAddress`.
+3. DONE (except the iPhone test below): Files, stored in this browser only. Several files can be added at once. When the lists came from another browser through Drive, files show "This file is not stored in this browser" until step 5.
     - Ask the browser to keep our data (`navigator.storage.persist()`) when the first file is added. It may refuse.
     - Show a clear message if a file is too big, is not an allowed type, can't be played, or doesn't fit in the browser's storage.
     - Deleting an attachment, song or list also deletes its files.
     - Load files when the panel opens, so that opening one is a direct click on a real link. Safari may block a new tab opened after a wait.
-    - Test adding a photo on an iPhone, as its photos are often HEIC, which is not an allowed type.
+    - STILL TO DO: test adding a photo on an iPhone, as its photos are often HEIC, which is not an allowed type.
     - Update privacy-practiceroulette.html in the adevine.github.io repo, which currently says only the practice list is stored. Cover files in the browser and in Drive.
 4. Show the picked song's attachments when practicing. Only redraw them when a song is picked, not on every tick of the countdown, or audio would stop. When the timer picks a new song, stop any audio playing.
 5. Sync files to Drive.
     - First test whether disconnecting (which revokes the app's access) makes Google delete the app data folder. If it does, change disconnecting so that it doesn't delete the user's files.
     - Upload after adding a file, and after each sync upload any files that are missing from Drive. Files over 5 MB need Drive's resumable upload.
     - Download a file from Drive when it is first needed, then keep it in this browser.
+    - Change the "Files are stored only in this browser" note in the panel when Drive is connected.
     - Show in the panel whether each file is saved to Drive, waiting to upload, or not available. Tell the user if their Drive is full.
     - Files in the app data folder can't go to the trash, so deleting is permanent. Only delete a Drive file when the user deletes its attachment, never just because no song refers to it, as another browser's lists may still do so. Deletions made while not connected are remembered in `practiceRoulette.pendingDriveDeletes` and done after the next sync.
 
@@ -88,7 +89,7 @@ Future:
 - Video playalongs (e.g. MP4 and MOV). Phone videos can reach 100 MB in a minute or two, and not all browsers play every format.
 - Revamp export/import, including attachments. Files could then come from other people, so apply the security rules above to everything imported.
 - MusicXML or Guitar Pro files, which would need a new library to display.
-- Clean up files that no song refers to any more, e.g. after the Drive lists replaced the local ones.
+- Clean up files that no song refers to any more, e.g. after the Drive lists or an import replaced the local ones.
 
 Known limitations:
 

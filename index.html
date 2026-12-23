@@ -122,9 +122,11 @@
         .delete-btn:hover {
             background-color: var(--red-hover);
         }
-        /* any disabled button in the main card, e.g. Delete with only one list, or Export with nothing to export */
+        /* any disabled button in the main card or attachments panel, e.g. Delete with only one list, or Export with nothing to export */
         .container button:disabled,
-        .container button:disabled:hover {
+        .container button:disabled:hover,
+        #attachmentsDialog button:disabled,
+        #attachmentsDialog button:disabled:hover {
             background-color: var(--disabled-background);
             color: var(--disabled-text);
             cursor: not-allowed;
@@ -324,12 +326,25 @@
         .attachment-name {
             overflow-wrap: anywhere;
         }
-        .attachment-address {
+        .attachment-details {
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
+        }
+        .attachment-details,
+        .attachment-missing,
+        #fileNote {
             font-size: 0.8em;
             color: #888;
+        }
+        #fileNote {
+            margin: 0 0 8px;
+        }
+        .attachment-name audio {
+            display: block;
+            width: 100%;
+            height: 36px;
+            margin: 4px 0;
         }
         #addLinkForm input {
             margin-bottom: 8px;
@@ -338,11 +353,31 @@
             display: flex;
             justify-content: space-between;
         }
-        .add-link-btn {
+        .add-attachment-btn {
             background-color: var(--green);
         }
-        .add-link-btn:hover {
+        .add-attachment-btn:hover {
             background-color: var(--green-hover);
+        }
+
+        /* ── Image attachment shown over the page ────────────────────────── */
+        #imageDialog {
+            max-width: 96vw;
+            max-height: 96vh;
+            box-sizing: border-box;
+            padding: 10px;
+            border: none;
+            border-radius: 10px;
+            text-align: center;
+        }
+        #imageDialog::backdrop {
+            background-color: rgba(0, 0, 0, 0.7);
+        }
+        #imageDialog img {
+            display: block;
+            max-width: 100%;
+            max-height: calc(96vh - 65px); /* leaves room for the close button */
+            margin: 0 auto 10px;
         }
 
         /* ── Buttons below the table, the picked song and the timer ──────── */
@@ -440,6 +475,13 @@
             .attachments-btn {
                 margin-right: 4px;
             }
+            /* give audio players the full width of the attachments panel, with the buttons below them */
+            #attachmentList li:has(audio) {
+                flex-wrap: wrap;
+            }
+            .attachment-info:has(audio) {
+                flex-basis: 100%;
+            }
         }
     </style>
 </head>
@@ -457,7 +499,7 @@
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
             Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.<br/>
-            Use 📎 to attach links to a song, such as videos or sheet music.
+            Use 📎 to attach links, sheet music or audio files to a song.
         </p>
 
         <!-- song list selector: chooses which list is shown in the table below, or creates a new list -->
@@ -504,7 +546,7 @@
     </div>
 
     <!-- panel for a song's attachments, opened by the 📎 button in its row (see openAttachments) -->
-    <dialog id="attachmentsDialog" aria-labelledby="attachmentsHeading" onclose="attachmentsRow = null">
+    <dialog id="attachmentsDialog" aria-labelledby="attachmentsHeading" onclose="handleAttachmentsDialogClosed()">
         <h2 id="attachmentsHeading"></h2>
         <ul id="attachmentList">
             <!-- Attachments will be added dynamically here -->
@@ -516,11 +558,28 @@
             <!-- not type="url", as that would reject addresses typed without https:// -->
             <input type="text" id="linkUrl" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Web address, e.g. a YouTube video" aria-label="Web address" required>
             <input type="text" id="linkName" autocomplete="off" placeholder="Name (optional)" aria-label="Name (optional)">
-            <div class="dialog-buttons">
-                <button class="add-link-btn">Add link</button>
-                <button type="button" class="list-btn" onclick="closeAttachments()">Close</button>
-            </div>
+            <button class="add-attachment-btn">Add link</button>
         </form>
+
+        <h3>Add a file</h3>
+        <p id="fileNote">
+            Sheet music (PDF, JPG, PNG, WebP) or audio (MP3, M4A, WAV), up to 100 MB each.
+            Files are stored only in this browser, so keep your own copies too.
+        </p>
+        <!-- the file picker itself is hidden, and opened by the "Add file" button. Note its accept list only limits what
+             the picker offers, so the actual check is in detectFileType(). -->
+        <input type="file" id="filePicker" multiple hidden onchange="addPickedFiles()"
+            accept=".pdf,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav,application/pdf,image/jpeg,image/png,image/webp,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav">
+        <div class="dialog-buttons">
+            <button id="addFileBtn" class="add-attachment-btn" onclick="document.getElementById('filePicker').click()">Add file</button>
+            <button class="list-btn" onclick="closeAttachments()">Close</button>
+        </div>
+    </dialog>
+
+    <!-- shows an image attachment over the page (see showImage), closed by clicking anywhere on it -->
+    <dialog id="imageDialog" onclick="this.close()">
+        <img id="imageViewer">
+        <button class="list-btn">Close</button>
     </dialog>
 
     <!-- short message shown by showToast(); role="status" lets screen readers announce it -->
@@ -547,6 +606,25 @@
 
         const DEFAULT_SONG_LIST_NAME = "Default Song List";
 
+        // Attached files are stored in IndexedDB, as localStorage only has room for about 5 MB. Like localStorage, it's
+        // shared with the other apps on www.alexdevine.com, so the database is named after this app.
+        const FILE_DATABASE_NAME = "practiceRoulette";
+        const FILE_STORE_NAME = "attachmentFiles"; // holds { mimeType, contents } for each file, by attachment id
+
+        const MAX_FILE_SIZE_MB = 100;
+
+        // The kinds of files that can be attached. SECURITY: never add SVG or HTML here. Opened from this page, they
+        // could run code with access to everything stored by this app and the other apps on www.alexdevine.com.
+        const FILE_TYPES = {
+            pdf: { label: "PDF", mimeType: "application/pdf", attachmentType: "sheetMusic" },
+            jpg: { label: "JPG", mimeType: "image/jpeg", attachmentType: "sheetMusic" },
+            png: { label: "PNG", mimeType: "image/png", attachmentType: "sheetMusic" },
+            webp: { label: "WebP", mimeType: "image/webp", attachmentType: "sheetMusic" },
+            mp3: { label: "MP3", mimeType: "audio/mpeg", attachmentType: "audio" },
+            m4a: { label: "M4A", mimeType: "audio/mp4", attachmentType: "audio" },
+            wav: { label: "WAV", mimeType: "audio/wav", attachmentType: "audio" }
+        };
+
         // Song lists
         let songLists = [];       // all song lists, each { id, name, songs: [{ id, name, priority, attachments }] }
         let currentListId = null; // id of the list currently shown in the song table
@@ -556,7 +634,9 @@
         // while one is waiting, otherwise null (see saveSongTableAfterDelay).
         let pendingSaveTimeoutId = null;
 
-        let attachmentsRow = null; // the song table row whose attachments panel is open, otherwise null
+        // Attachments
+        let attachmentsRow = null;  // the song table row whose attachments panel is open, otherwise null
+        const fileUrls = new Map(); // temporary "blob:" addresses for attached files opened so far, by attachment id
 
         // Picking songs and the practice timer
         let pickedSong = "";                  // name of the song most recently picked to practice
@@ -793,6 +873,7 @@
             cancelPendingEdits();
             songLists = songLists.filter(list => list !== currentList);
             persistSongLists();
+            deleteStoredFiles(currentList.songs.flatMap(song => song.attachments));
             switchToList(songLists[0].id);
         }
 
@@ -872,6 +953,7 @@
             }
             row.remove();
             saveSongTable();
+            deleteStoredFiles(row.song.attachments);
         }
 
         // Fills a song row's move dropdown with every list except the current one. The first option is only a heading,
@@ -953,8 +1035,9 @@
         }
 
         // ── Attachments ──────────────────────────────────────────────────────
-        // The attachments panel, opened by the 📎 button in each song row. Attachments are saved as part of their song,
-        // each { id, type: "link", name, url }.
+        // The attachments panel, opened by the 📎 button in each song row. Attachments are saved as part of their song.
+        // Links are { id, type: "link", name, url }, and files are { id, type, name, mimeType, size }, where type is
+        // "sheetMusic" or "audio". The contents of files are stored separately (see "Stored files" below).
 
         // Returns the song name to show for a row, which is the last saved name if its name box is currently blank
         function getDisplayName(row) {
@@ -992,6 +1075,12 @@
             document.getElementById("attachmentsDialog").close();
         }
 
+        // Called whenever the attachments panel has closed, however that happened
+        function handleAttachmentsDialogClosed() {
+            attachmentsRow = null;
+            document.getElementById("attachmentList").innerHTML = ""; // also stops any audio that's playing
+        }
+
         // Redraws the attachments in the open panel
         function renderAttachments() {
             const attachments = attachmentsRow.song.attachments;
@@ -1002,13 +1091,13 @@
                 item.innerHTML = `
                     <div class="attachment-info">
                         <div class="attachment-name"></div>
-                        <div class="attachment-address"></div>
+                        <div class="attachment-details"></div>
                     </div>
                     <button class="list-btn">Rename</button>
                     <button class="delete-btn">Remove</button>
                 `;
-                item.querySelector(".attachment-name").append(createAttachmentLink(attachment));
-                item.querySelector(".attachment-address").textContent = attachment.url;
+                item.querySelector(".attachment-name").append(createAttachmentElement(attachment));
+                item.querySelector(".attachment-details").textContent = getAttachmentDetails(attachment);
                 item.querySelector(".list-btn").onclick = () => renameAttachment(attachment);
                 item.querySelector(".delete-btn").onclick = () => removeAttachment(attachment);
                 attachmentList.append(item);
@@ -1016,18 +1105,75 @@
             document.getElementById("noAttachments").hidden = attachments.length > 0;
         }
 
-        // Returns an element showing an attachment's name, which opens it in a new tab when clicked. If its address
-        // isn't a safe web address, returns only the name as plain text.
-        function createAttachmentLink(attachment) {
-            const url = parseWebAddress(attachment.url);
-            const element = document.createElement(url ? "a" : "span");
-            element.textContent = attachment.name;
-            if (url) {
-                element.href = url.href;
-                element.target = "_blank";
-                element.rel = "noopener noreferrer"; // the opened site gets no access to, or information about, this page
+        // Returns the small text shown under an attachment's name: the address of a link, or e.g. "PDF, 1.2 MB" for a file
+        function getAttachmentDetails(attachment) {
+            if (attachment.type === "link") {
+                return attachment.url;
+            }
+            const fileType = Object.values(FILE_TYPES).find(({ mimeType }) => mimeType === attachment.mimeType);
+            // at least 0.1, so that tiny files don't show as 0.0 MB
+            const megabytes = Math.max(attachment.size / (1024 * 1024), 0.1).toFixed(1);
+            return `${fileType ? fileType.label : "File"}, ${megabytes} MB`;
+        }
+
+        // Returns an element for using an attachment: a link that opens it, or its name and a player for audio
+        function createAttachmentElement(attachment) {
+            const element = document.createElement("div");
+            if (attachment.type === "link") {
+                const url = parseWebAddress(attachment.url);
+                // if the address isn't a safe web address, only show the name as plain text
+                element.append(url ? createNewTabLink(attachment.name, url.href) : attachment.name);
+            } else {
+                // shows the name right away, and the rest once the file has been read from storage
+                element.textContent = attachment.name;
+                fillFileElement(element, attachment);
             }
             return element;
+        }
+
+        // Fills an element made by createAttachmentElement with a link or audio player for an attached file
+        async function fillFileElement(element, attachment) {
+            const fileUrl = await getFileUrl(attachment.id);
+            if (!fileUrl) {
+                // e.g. the song came from another browser through Google Drive, which doesn't sync files yet
+                const message = document.createElement("div");
+                message.className = "attachment-missing";
+                message.textContent = "This file is not stored in this browser";
+                element.append(message);
+            } else if (attachment.type === "audio") {
+                const player = document.createElement("audio");
+                player.controls = true;
+                player.src = fileUrl;
+                element.append(player);
+            } else {
+                const link = createNewTabLink(attachment.name, fileUrl);
+                if (attachment.mimeType !== FILE_TYPES.pdf.mimeType) {
+                    // images are shown over the page instead of in a new tab
+                    link.onclick = event => {
+                        event.preventDefault();
+                        showImage(fileUrl, attachment.name);
+                    };
+                }
+                element.replaceChildren(link);
+            }
+        }
+
+        // Returns a link that opens an address in a new tab
+        function createNewTabLink(text, address) {
+            const link = document.createElement("a");
+            link.textContent = text;
+            link.href = address;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer"; // the opened site gets no access to, or information about, this page
+            return link;
+        }
+
+        // Shows an image over the page
+        function showImage(imageUrl, name) {
+            const image = document.getElementById("imageViewer");
+            image.src = imageUrl;
+            image.alt = name;
+            document.getElementById("imageDialog").showModal();
         }
 
         // Returns a URL object for an http or https address, or null for anything else. SECURITY: this must be checked
@@ -1065,7 +1211,7 @@
             // without a name, use the site's name, e.g. "youtube.com"
             const name = document.getElementById("linkName").value.trim() || url.hostname.replace(/^www\./, "");
             attachmentsRow.song.attachments.push({ id: crypto.randomUUID(), type: "link", name, url: url.href });
-            saveAttachments();
+            saveAttachments(attachmentsRow);
             document.getElementById("addLinkForm").reset();
         }
 
@@ -1075,24 +1221,200 @@
                 return;
             }
             attachment.name = name.trim();
-            saveAttachments();
+            saveAttachments(attachmentsRow);
         }
 
         function removeAttachment(attachment) {
-            if (!confirm(`Are you sure you want to remove the attachment "${attachment.name}"?`)) {
+            if (!confirm(`Are you sure you want to remove the attachment "${attachment.name}"? This cannot be undone.`)) {
                 return;
             }
             const attachments = attachmentsRow.song.attachments;
             attachments.splice(attachments.indexOf(attachment), 1);
-            saveAttachments();
+            saveAttachments(attachmentsRow);
+            deleteStoredFiles([attachment]);
         }
 
-        // Saves after any change to the attachments in the open panel, and redraws them
-        function saveAttachments() {
+        // Saves after any change to the attachments of a row's song, and redraws them if its panel is open
+        function saveAttachments(row) {
             // attachments are part of their song, so saving the table saves them too
             saveSongTable();
-            updateAttachmentsButton(attachmentsRow);
-            renderAttachments();
+            updateAttachmentsButton(row);
+            if (attachmentsRow === row) {
+                renderAttachments();
+            }
+        }
+
+        // ── Adding files ─────────────────────────────────────────────────────
+
+        // Called when files have been chosen with the "Add file" button: adds them to the song one by one
+        async function addPickedFiles() {
+            const row = attachmentsRow;
+            const picker = document.getElementById("filePicker");
+            const files = [...picker.files];
+            picker.value = ""; // so that choosing the same file again later still counts as a change
+
+            const button = document.getElementById("addFileBtn");
+            button.disabled = true;
+            button.textContent = "Adding...";
+            for (const file of files) {
+                const problem = await addFile(row, file);
+                if (problem) {
+                    alert(`"${file.name}" was not added. ${problem}`);
+                }
+            }
+            button.disabled = false;
+            button.textContent = "Add file";
+        }
+
+        // Checks and stores a file, and attaches it to a row's song. Returns null if it was added, otherwise a message
+        // explaining the problem.
+        async function addFile(row, file) {
+            if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+                return `Files can be at most ${MAX_FILE_SIZE_MB} MB.`;
+            }
+
+            const id = crypto.randomUUID();
+            let fileType = null;
+            try {
+                fileType = await detectFileType(file);
+                if (!fileType) {
+                    const labels = Object.values(FILE_TYPES).map(({ label }) => label).join(", ");
+                    return `Only these types of files can be added: ${labels}.`;
+                }
+                // the contents are stored as plain bytes, because Safari can't store Blob or File objects in private windows
+                const contents = await file.arrayBuffer();
+                if (!await canBrowserOpen(contents, fileType)) {
+                    return "This browser can't open it. The file may be damaged.";
+                }
+
+                // ask the browser not to delete our data when it's low on space. It may refuse, and we don't wait for
+                // the answer, as the file is stored either way.
+                navigator.storage?.persist?.();
+                await useFileStore("readwrite", store => store.put({ mimeType: fileType.mimeType, contents }, id));
+            } catch (e) {
+                console.warn("Could not store file:", e);
+                return e?.name === "QuotaExceededError"
+                    ? "There is not enough space left in this browser's storage."
+                    : "It could not be stored in this browser.";
+            }
+
+            const name = file.name.replace(/\.[^.]+$/, "") || file.name; // without the extension, e.g. ".pdf"
+            const { attachmentType: type, mimeType } = fileType;
+            const attachment = { id, type, name, mimeType, size: file.size };
+            if (!row?.isConnected) {
+                // the table was redrawn while the file was being chosen or stored, e.g. because a Google Drive sync
+                // finished (row is null if that happened before the file was chosen)
+                deleteStoredFiles([attachment]);
+                return "The song list changed while the file was being added. Please try again.";
+            }
+            row.song.attachments.push(attachment);
+            saveAttachments(row);
+            return null;
+        }
+
+        // Returns which of the FILE_TYPES a file is, or null if it's none of them. SECURITY: this looks at the first
+        // bytes of the file, as its name and the type reported by the browser can be wrong or misleading.
+        async function detectFileType(file) {
+            const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+            const text = String.fromCharCode(...bytes);
+            if (text.startsWith("%PDF-")) return FILE_TYPES.pdf;
+            if (text.startsWith("\xFF\xD8\xFF")) return FILE_TYPES.jpg;
+            if (text.startsWith("\x89PNG\r\n\x1A\n")) return FILE_TYPES.png;
+            if (text.startsWith("RIFF") && text.endsWith("WEBP")) return FILE_TYPES.webp;
+            if (text.startsWith("RIFF") && text.endsWith("WAVE")) return FILE_TYPES.wav;
+            // MP3 files start with either an ID3 tag (the title, artist etc.) or directly with the audio data
+            if (text.startsWith("ID3") || (bytes[0] === 0xFF && (bytes[1] & 0xE6) === 0xE2)) return FILE_TYPES.mp3;
+            // MP4 videos and iPhone HEIC photos start in the same way as M4A files, so this needs the name too
+            if (text.slice(4, 8) === "ftyp" && /\.m4a$/i.test(file.name)) return FILE_TYPES.m4a;
+            return null;
+        }
+
+        // Returns whether this browser can show or play a file, by trying to load it
+        async function canBrowserOpen(contents, fileType) {
+            if (fileType === FILE_TYPES.pdf) {
+                return true; // there is no simple way to check PDFs
+            }
+            const url = createFileUrl(contents, fileType.mimeType);
+            const isOpened = await new Promise(resolve => {
+                const element = document.createElement(fileType.attachmentType === "audio" ? "audio" : "img");
+                element.onload = element.onloadedmetadata = () => resolve(true);
+                element.onerror = () => resolve(false);
+                // some phones don't load audio until it's played, so without an error, assume it's fine
+                setTimeout(() => resolve(true), 5000);
+                element.src = url;
+            });
+            URL.revokeObjectURL(url);
+            return isOpened;
+        }
+
+        // ── Stored files ─────────────────────────────────────────────────────
+        // Reading and writing the contents of attached files in this browser's IndexedDB storage.
+
+        // Opens the database, creating it the first time
+        function openFileDatabase() {
+            return new Promise((resolve, reject) => {
+                const request = indexedDB.open(FILE_DATABASE_NAME, 1);
+                request.onupgradeneeded = () => request.result.createObjectStore(FILE_STORE_NAME);
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        }
+
+        // Runs an action on the file store, e.g. store => store.get(id), and returns its result once it has fully
+        // finished. The mode is "readonly" or "readwrite". Throws an error if it fails.
+        async function useFileStore(mode, action) {
+            const database = await openFileDatabase();
+            try {
+                return await new Promise((resolve, reject) => {
+                    const transaction = database.transaction(FILE_STORE_NAME, mode);
+                    const request = action(transaction.objectStore(FILE_STORE_NAME));
+                    transaction.oncomplete = () => resolve(request.result);
+                    transaction.onabort = () => reject(transaction.error);
+                });
+            } finally {
+                database.close();
+            }
+        }
+
+        // Returns a temporary "blob:" address for the contents of a file. SECURITY: the type decides how the browser opens
+        // the file, so it must always be one we detected ourselves, not one from the song lists or the original file.
+        function createFileUrl(contents, mimeType) {
+            return URL.createObjectURL(new Blob([contents], { type: mimeType }));
+        }
+
+        // Returns a temporary address (see createFileUrl) for an attached file, which can be used in links, images and
+        // players until the page is closed. Returns null if the file isn't stored in this browser.
+        async function getFileUrl(attachmentId) {
+            if (!fileUrls.has(attachmentId)) {
+                try {
+                    const storedFile = await useFileStore("readonly", store => store.get(attachmentId));
+                    if (!storedFile) {
+                        return null;
+                    }
+                    fileUrls.set(attachmentId, createFileUrl(storedFile.contents, storedFile.mimeType));
+                } catch (e) {
+                    console.warn("Could not read stored file:", e);
+                    return null;
+                }
+            }
+            return fileUrls.get(attachmentId);
+        }
+
+        // Deletes the stored files of the given attachments (links have none, so they are skipped). Fire-and-forget:
+        // only logs a warning if it fails, as the attachments themselves are already gone.
+        async function deleteStoredFiles(attachments) {
+            for (const { id, type } of attachments) {
+                if (type === "link") {
+                    continue;
+                }
+                URL.revokeObjectURL(fileUrls.get(id));
+                fileUrls.delete(id);
+                try {
+                    await useFileStore("readwrite", store => store.delete(id));
+                } catch (e) {
+                    console.warn("Could not delete stored file:", e);
+                }
+            }
         }
 
         // ── Picking songs and the practice timer ─────────────────────────────
