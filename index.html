@@ -32,24 +32,47 @@
             align-items: center;
             position: relative;
         }
+        /* the heading with the ? button next to it, centered together */
+        .title {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            padding: 20px 5px;
+        }
         h1 {
             color: white;
-            padding: 20px;
             margin: 0;
-            text-align: center;
-            flex: 1;
+        }
+        /* the round ? button next to the heading, which shows or hides the instructions */
+        #helpBtn {
+            flex-shrink: 0;
+            width: 34px;
+            height: 34px;
+            padding: 0;
+            border-radius: 50%;
+            background-color: rgba(255, 255, 255, 0.15);
+            border: 2px solid rgba(255, 255, 255, 0.7);
+            font-size: 1.1em;
+            font-weight: bold;
+        }
+        #helpBtn:hover,
+        #helpBtn[aria-expanded="true"] {
+            background-color: rgba(255, 255, 255, 0.35);
         }
         #gdrive-btn-container {
             position: absolute;
             right: 15px;
         }
-        @media (max-width: 800px) {
-            /* on narrow screens like phones, the GDrive button is positioned below the Practice Roulette h1 */
+        @media (max-width: 1000px) {
+            /* on narrower screens, the GDrive button is positioned below the heading, as they wouldn't fit next to each
+               other when the button has its longest text (to reconnect) */
             header {
                 flex-direction: column;
                 padding-bottom: 12px;
             }
-            h1 {
+            .title {
                 padding-bottom: 8px;
             }
             #gdrive-btn-container {
@@ -95,8 +118,10 @@
             box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
             padding: 20px;
         }
+        /* the instructions at the top of the card, hidden until the ? button in the header is clicked */
         .instructions {
             text-align: center;
+            margin-top: 0;
             margin-bottom: 20px;
             color: #333;
         }
@@ -496,14 +521,19 @@
 </head>
 <body>
     <header>
-        <h1>Practice Roulette</h1>
+        <div class="title">
+            <h1>Practice Roulette</h1>
+            <!-- shows or hides the instructions at the top of the card (see toggleInstructions()) -->
+            <button id="helpBtn" onclick="toggleInstructions()" title="How to use Practice Roulette" aria-label="How to use Practice Roulette" aria-expanded="false" aria-controls="instructions">?</button>
+        </div>
         <div id="gdrive-btn-container">
             <!-- button for syncing the song lists to google drive - note the state/text of this button is overwritten in initGoogleDrive() -->
             <button id="gdriveBtn" onclick="handleGDriveButtonClick()">Sync to Google Drive</button>
         </div>
     </header>
     <div class="container">
-        <p class="instructions">
+        <!-- instructions, hidden until the ? button in the header is clicked -->
+        <p id="instructions" class="instructions" hidden>
             Enter the names of songs you want to practice along with their practice priority (1-100).<br/>
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
@@ -2260,6 +2290,13 @@
         }
 
         // ── Small UI helpers ─────────────────────────────────────────────────
+
+        // Called by the ? button in the header: shows or hides the instructions at the top of the card
+        function toggleInstructions() {
+            const instructions = document.getElementById("instructions");
+            instructions.hidden = !instructions.hidden;
+            document.getElementById("helpBtn").setAttribute("aria-expanded", !instructions.hidden);
+        }
 
         // Shows a short message at the bottom of the screen, which fades away after a few seconds
         function showToast(message) {

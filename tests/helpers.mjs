@@ -234,6 +234,16 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             }
         },
 
+        // Changes the size of the window, e.g. to that of a phone
+        setSize: (width, height) =>
+            send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 500 }),
+
+        // Saves a picture of the page, for looking at it yourself while working on a test
+        async saveScreenshot(filePath) {
+            const { data } = await send("Page.captureScreenshot", { format: "png" });
+            fs.writeFileSync(filePath, Buffer.from(data, "base64"));
+        },
+
         tabUrls: async () => (await tabs()).map(({ url }) => url),
 
         // Checks are reported one by one, and the test carries on after a failed one
@@ -259,7 +269,7 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     };
     await send("Page.enable");
     await send("Runtime.enable");
-    await send("Emulation.setDeviceMetricsOverride", { width: 900, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.setSize(900, 900);
 
     if (hasDrive) {
         page.drive = await startFakeDrive();

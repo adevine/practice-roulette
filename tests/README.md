@@ -28,6 +28,7 @@ If Chrome isn't found, set the `CHROME_PATH` environment variable to where it is
 
 | File | What it covers |
 | --- | --- |
+| header.test.mjs | The ? button, and whether the header fits on every screen size |
 | songs.test.mjs | Data from older versions, changing songs, export and import |
 | links.test.mjs | The attachments panel, and links |
 | files.test.mjs | Adding, opening and deleting sheet music and audio files |
