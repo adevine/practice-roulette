@@ -61,7 +61,7 @@ Security rules:
 
 Planned commits, each small and self-contained:
 
-1. Song ids and the `attachments` array, no visible UI change.
+1. DONE: Song ids and the `attachments` array, no visible UI change.
     - Saving currently rebuilds songs from the table as only name and priority, which would lose attachments, so rows need to keep their song's id and attachments. Moving a song keeps both.
     - Songs without ids (from localStorage, Drive or import) are given one when loaded, without changing the save time.
     - `songListsHaveSameContent` must ignore song ids, as browsers that migrated separately have different ones.

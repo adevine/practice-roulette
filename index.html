@@ -407,7 +407,7 @@
 
         // Key names for the localStorage keys we use
         const LOCAL_STORAGE_LEGACY_SONGS_KEY = "songs"; // LEGACY: the single list of songs from before multiple lists existed, only read to migrate
-        const LOCAL_STORAGE_SONG_LISTS_KEY = "songLists"; // stores all song lists, each with an id, name and songs (name and priority)
+        const LOCAL_STORAGE_SONG_LISTS_KEY = "songLists"; // stores all song lists, each with an id, name and songs
         const LOCAL_STORAGE_CURRENT_LIST_ID_KEY = "currentListId"; // the id of the list currently selected in this browser
         const LOCAL_STORAGE_BROWSER_ID_KEY = "browserId"; // a unique ID for this browser, used to handle concurrent edit collisions
         const LOCAL_STORAGE_SAVE_TIME_KEY = "saveTime"; // the last time the song lists were changed, in ISO Date String format
@@ -417,7 +417,7 @@
         const DEFAULT_SONG_LIST_NAME = "Default Song List";
 
         // Song lists
-        let songLists = [];       // all song lists, each { id, name, songs: [{ name, priority }] }
+        let songLists = [];       // all song lists, each { id, name, songs: [{ id, name, priority, attachments }] }
         let currentListId = null; // id of the list currently shown in the song table
 
         // Edits in the song table are saved 4 seconds after the last change, rather than on every keystroke, which
@@ -465,6 +465,28 @@
             return { id: crypto.randomUUID(), name, songs };
         }
 
+        // Returns a new song object with a new unique id and no attachments
+        function createSong(name, priority) {
+            return { id: crypto.randomUUID(), name, priority, attachments: [] };
+        }
+
+        // Songs saved before attachments existed only have a name and priority. This adds an id and an empty
+        // attachments array to any songs in the given lists without them. Returns true if any songs were changed.
+        function upgradeOldSongs(lists) {
+            let isChanged = false;
+            lists.flatMap(list => list.songs).forEach(song => {
+                if (!song.id) {
+                    song.id = crypto.randomUUID();
+                    isChanged = true;
+                }
+                if (!Array.isArray(song.attachments)) {
+                    song.attachments = [];
+                    isChanged = true;
+                }
+            });
+            return isChanged;
+        }
+
         // Returns the list currently shown in the song table
         function getCurrentList() {
             return songLists.find(list => list.id === currentListId);
@@ -476,11 +498,17 @@
             const savedLists = JSON.parse(localStorage.getItem(LOCAL_STORAGE_SONG_LISTS_KEY));
             if (Array.isArray(savedLists) && savedLists.length > 0) {
                 songLists = savedLists;
+                if (upgradeOldSongs(songLists)) {
+                    // save right away so songs keep the same ids on future page loads. As below, the save time is
+                    // deliberately not updated.
+                    saveSongListsToLocalStorage();
+                }
             } else {
                 const legacySongs = JSON.parse(localStorage.getItem(LOCAL_STORAGE_LEGACY_SONGS_KEY));
                 const songs = Array.isArray(legacySongs) ? legacySongs : [];
                 console.debug(`Migrating ${songs.length} legacy songs into "${DEFAULT_SONG_LIST_NAME}"`);
                 songLists = [createSongList(DEFAULT_SONG_LIST_NAME, songs)];
+                upgradeOldSongs(songLists);
                 // save right away so the new list keeps the same id on future page loads. Note we deliberately do
                 // NOT update the save time, as the songs themselves have not changed. The legacy key is left in
                 // place for now for rollback safety.
@@ -519,10 +547,13 @@
             return songLists.length > 1 || songLists[0].songs.length > 0;
         }
 
-        // Returns true if both sets of lists have the same names and songs. List ids are ignored, because the
-        // same list can have different ids in different browsers (e.g. when each migrated legacy data separately).
+        // Returns true if both sets of lists have the same names and songs. List and song ids are ignored, because the
+        // same list or song can have different ids in different browsers (e.g. when each migrated older data separately).
         function songListsHaveSameContent(listsA, listsB) {
-            const content = lists => JSON.stringify(lists.map(list => ({ name: list.name, songs: list.songs })));
+            const content = lists => JSON.stringify(lists.map(list => ({
+                name: list.name,
+                songs: list.songs.map(({ name, priority, attachments }) => ({ name, priority, attachments }))
+            })));
             return content(listsA) === content(listsB);
         }
 
@@ -641,16 +672,19 @@
                 // an empty row with the cursor in it, ready to type the first song
                 addSongRow();
             } else {
-                songs.forEach(song => addSongRow(song.name, song.priority, false /* don't take the focus */));
+                songs.forEach(song => addSongRow(song, false /* don't take the focus */));
             }
             updateExportButton();
         }
 
         // Adds a row to the end of the song table. By default it's an empty row with the cursor in its name box, as
         // when the user clicks "Add song".
-        function addSongRow(name = "", priority = 1, focusNameBox = true) {
+        function addSongRow(song = createSong("", 1), focusNameBox = true) {
             const tableBody = document.querySelector("#songTable tbody");
             const row = document.createElement("tr");
+
+            // each row remembers its song as last saved, to keep what isn't in the text boxes (the id and attachments)
+            row.song = song;
 
             row.innerHTML = `
                 <td><input type="text" class="song-name" placeholder="Song name"></td>
@@ -666,8 +700,8 @@
             `;
             // the values are set here rather than in the HTML above, so that song names containing characters like
             // " or < are kept exactly as typed (and can never be treated as HTML)
-            row.querySelector(".song-name").value = name;
-            row.querySelector(".priority").value = priority;
+            row.querySelector(".song-name").value = song.name;
+            row.querySelector(".priority").value = song.priority;
             fillMoveSelect(row.querySelector(".move-control select"));
 
             // requestAnimationFrame ensures the DOM updates have been made before we try to set focus
@@ -678,11 +712,12 @@
             tableBody.appendChild(row);
         }
 
-        // Returns { name, priority } from the text boxes of a song row. The name is trimmed, and may be blank.
+        // Returns a copy of a row's song, with the current (possibly not yet saved) name and priority from its text
+        // boxes. The name is trimmed, and may be blank.
         function getSongFromRow(row) {
             const name = row.querySelector(".song-name").value.trim();
             const priority = parseInt(row.querySelector(".priority").value, 10);
-            return { name, priority };
+            return { ...row.song, name, priority };
         }
 
         // Called when a row's ✖ button is clicked
@@ -722,7 +757,8 @@
             showToast(`Moved "${song.name}" to ${targetList.name}`);
         }
 
-        // Saves the songs in the table (skipping rows with no name) as the current list's songs, then saves all lists
+        // Saves the songs in the table as the current list's songs, then saves all lists. Rows with no name are skipped,
+        // unless their song has attachments, which would then be lost: those songs keep their last saved name.
         function saveSongTable() {
             // this saves everything in the table, so any delayed save that is still waiting is no longer needed
             cancelPendingEdits();
@@ -732,8 +768,12 @@
 
             rows.forEach(row => {
                 const song = getSongFromRow(row);
+                if (!song.name && song.attachments.length > 0) {
+                    song.name = row.song.name;
+                }
                 if (song.name) {
                     songs.push(song);
+                    row.song = song;
                 }
             });
 
@@ -877,8 +917,12 @@
             // make sure the very latest edits are included
             savePendingEdits();
 
-            // list ids are left out to keep the link short, as the importing browser creates its own
-            const exportedLists = songLists.map(list => ({ name: list.name, songs: list.songs }));
+            // ids are left out to keep the link short, as the importing browser creates its own. Attachments are left
+            // out because the importing browser wouldn't have their files.
+            const exportedLists = songLists.map(list => ({
+                name: list.name,
+                songs: list.songs.map(({ name, priority }) => ({ name, priority }))
+            }));
             const encodedLists = encodeBase64Url(JSON.stringify(exportedLists));
             const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodedLists}`;
             const subject = "Your saved song lists from Practice Roulette";
@@ -930,7 +974,7 @@
 
             savePendingEdits();
             songLists = importedLists.map(list =>
-                createSongList(list.name, list.songs.map(song => ({ name: song.name, priority: song.priority }))));
+                createSongList(list.name, list.songs.map(song => createSong(song.name, song.priority))));
             currentListId = songLists[0].id;
             localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
             // counts as a change like any other edit, so a later Google Drive sync doesn't replace it with older data
@@ -1197,11 +1241,13 @@
 
             const data = await response.json();
             if (Array.isArray(data.lists) && data.lists.length > 0) {
+                upgradeOldSongs(data.lists);
                 return { lists: data.lists, browserId: data.browserId, saveTime: data.saveTime };
             }
             if (Array.isArray(data.songs)) {
                 console.debug(`Migrating ${data.songs.length} legacy GDrive songs into "${DEFAULT_SONG_LIST_NAME}"`);
                 const lists = [createSongList(DEFAULT_SONG_LIST_NAME, data.songs)];
+                upgradeOldSongs(lists);
                 return { lists, browserId: data.browserId, saveTime: data.saveTime };
             }
             // throw rather than return null, so that we never overwrite a Drive file we don't understand
