@@ -25,6 +25,71 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 
 Track current updates and next steps here in this section.
 
+### In progress: new export and import (planned 2026-12-22)
+
+Goal: replace the emailed export link with files. Export downloads all song lists as a CSV that opens well in a spreadsheet program, or as a zip file with that CSV and the attached files. A new Import button reads both.
+
+Decisions:
+
+- Export always includes all lists.
+- If no song has a file attached, export downloads the CSV right away, without asking anything (links are in the CSV, so they don't count as files). Otherwise it asks, with 3 buttons: "Include files (zip, 85 MB)" with the actual total size, "Song lists only (CSV)" and "Cancel".
+- Import adds lists whose name isn't used yet, and replaces lists with the same name (ignoring case, as elsewhere in the app). Lists that aren't in the import are left alone.
+- Import asks for confirmation once for everything, saying what will be added, replaced and deleted, e.g. "Adds Jazz. Replaces Recital, which deletes 2 songs and 3 files." If nothing is replaced, it doesn't need to ask.
+- Import is all or nothing: check everything and store the files before changing any list, so that a problem never leaves a half-finished import.
+- The CSV always mentions attached files, also when they are not included. If an import mentions a file but doesn't include it, the file already in the app is kept. If there is none, that attachment is skipped, and the user is told. Without this, exporting a CSV, editing it in a spreadsheet and importing it again would delete all files, also from Drive.
+- The old export and import with `?songLists=` links is removed completely. Old links don't need to keep working.
+- No new dependencies: the CSV and zip code is our own, as small as possible.
+
+CSV format:
+
+```csv
+List,Song,Priority,Attachments
+Recital,Minuet,50,"Lesson video | https://youtube.com/watch?v=abc
+Score | files/Minuet - Score.pdf"
+Recital,Csardas,20,
+Jazz,,,
+```
+
+- There is one row per song. A list without songs has one row with only its name.
+- The Attachments cell has one attachment per line: its name, then ` | `, then a web address or the path of a file in the zip. Split each line at its last ` | `, as names can contain that too, but addresses and paths can't.
+- Files in the zip are named after their song and attachment. Characters that aren't allowed in file names (on any system) are replaced, and a number is added to names that are already used.
+- Export writes UTF-8 with a byte order mark, as Excel otherwise shows accented letters wrong.
+- Spreadsheets treat text starting with `=`, `+`, `-` or `@` as a formula, so export puts a `'` in front of it, and import removes it again.
+- Import finds columns by the names in the first row, in any order, and ignores other columns. It accepts commas, semicolons and tabs between cells, as spreadsheet programs save CSVs differently depending on the country, and falls back to Windows-1252 if the text isn't valid UTF-8.
+- A blank priority becomes 1, and numbers outside 0-100 become the nearest allowed one (very large priorities would make picking a song use too much memory). Anything else that can't be read stops the import, with a message giving the row number.
+
+Planned commits, each small and self-contained, with tests:
+
+1. CSV export, and remove the old export and import links.
+    - The file is named e.g. `practice-roulette-2026-12-22.csv`.
+    - Rename the button to "Export".
+2. CSV import, with a new "Import" button next to "Export". Check that the buttons still fit on phones.
+    - Replaced lists keep their id. Songs with the same name in a replaced list keep their id and any files the CSV mentions, matched by attachment name. Delete the files that are no longer used, but only after the new lists are saved.
+    - Save pending edits first. If the lists change during the import (e.g. because a Drive sync finishes), stop and ask the user to try again, as `addFile` does.
+    - An import counts as a change like any other: new save time, and saved to Drive if connected.
+    - If the browser only has the empty list that new users start with, the imported lists take its place. Afterwards, show the first imported list and a short message.
+3. Zip export, with the question described above.
+    - Store files in the zip without compressing them, as PDFs, images and audio hardly get any smaller. This keeps the code simple.
+    - Files that are only in Drive are downloaded first. If any aren't available, name them, and let the user continue without them or cancel.
+    - Show that the export is busy, as it can take a while.
+4. Zip import.
+    - Recognize a zip by its first bytes, like in `detectFileType`, not by its name.
+    - Safari on a Mac unzips downloads by default, so users may have a folder instead of a zip. Import must accept that folder zipped again by the user: compressed (use the browser's own `DecompressionStream`), inside a folder, and with extra files such as `__MACOSX` and `._` files. If a plain CSV mentions files that aren't available, the message should explain how to do this.
+    - If a file in the zip is identical to the one already attached, keep that one, so it isn't uploaded to Drive again.
+
+Security rules, as an imported file can come from someone else:
+
+- Every file goes through the same checks as one added by hand (`detectFileType`, `canBrowserOpen` and the maximum size), and every link through `parseWebAddress`.
+- A tiny zip can unpack to something enormous. Only unpack files that the CSV mentions, and stop unpacking a file as soon as it passes the maximum size, instead of trusting the size given in the zip.
+- Names are only ever shown as text, never put into HTML.
+
+Known limitations:
+
+- Exporting very many large files can use too much memory, especially on phones. That's why the question shows the total size.
+- Spreadsheet programs can change values when saving, e.g. turn a song named "3-4" into a date.
+
+To test by hand: opening the CSV in Excel, Numbers and Google Sheets and importing it again, exporting and importing a zip in Safari (including one that was unzipped and zipped again), and both on an iPhone.
+
 ### Done: song attachments (planned and finished 2026-12-22)
 
 Goal: users can add attachments to any song, and see them when that song is picked to practice. There are 3 types:
@@ -90,7 +155,6 @@ Planned commits, each small and self-contained:
 Future:
 
 - Video playalongs (e.g. MP4 and MOV). Phone videos can reach 100 MB in a minute or two, and not all browsers play every format.
-- Revamp export/import, including attachments. Files could then come from other people, so apply the security rules above to everything imported.
 - MusicXML or Guitar Pro files, which would need a new library to display.
 - Clean up files that no song refers to any more, e.g. after the Drive lists or an import replaced the local ones.
 
