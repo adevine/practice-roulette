@@ -25,7 +25,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 
 Track current updates and next steps here in this section.
 
-### Done, but still to be tested on an iPhone: new export and import (planned 2026-12-22, finished 2026-12-23)
+### Done: new export and import (planned 2026-12-22, finished 2026-12-23)
 
 Goal: replace the emailed export link with files. Export downloads all song lists as a CSV that opens well in a spreadsheet program, or as a zip file with that CSV and the attached files. A new Import button reads both.
 
@@ -77,7 +77,7 @@ Planned commits, each small and self-contained, with tests:
     - Files that are only in Drive are downloaded first. If any aren't available, name them, and let the user continue without them or cancel.
     - The question stays open while the export is busy, showing which file it's at. Cancel stops it.
     - The zip format used allows at most 4 GB. If anything goes wrong while making it, the user can still export the CSV.
-4. DONE: Zip import.
+4. DONE (a5617e0): Zip import.
     - Recognize a zip by its first bytes, like in `detectFileType`, not by its name.
     - Safari on a Mac unzips downloads by default, so users may have a folder instead of a zip. Import must accept that folder zipped again by the user: compressed (use the browser's own `DecompressionStream`), inside a folder, and with extra files such as `__MACOSX` and `._` files. If a plain CSV mentions files that aren't available, the message should explain how to do this.
     - If a file in the zip is identical to one already in the app (the same size and checksum, whatever its name), that one is kept, so it isn't uploaded to Drive again. If it's different, it replaces the old one under a new id.
@@ -95,7 +95,7 @@ Known limitations:
 - Exporting very many large files can use too much memory, especially on phones. That's why the question shows the total size.
 - Spreadsheet programs can change values when saving, e.g. turn a song named "3-4" into a date.
 
-Tested by hand on 2026-12-23: editing the CSV in a spreadsheet program and importing it again, and exporting and importing a zip in Safari, including one that was unzipped and zipped again. Still to test: export, import and the "..." menu on an iPhone.
+Tested by hand on 2026-12-23: editing the CSV in a spreadsheet program and importing it again, and exporting and importing a zip in Safari, including one that was unzipped and zipped again. Export, import and the "..." menu were also tested on an iPhone.
 
 ### Done: a calmer user interface (2026-12-22)
 
