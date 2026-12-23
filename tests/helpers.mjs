@@ -262,6 +262,9 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             }
         },
 
+        // How many files the page has downloaded since the last waitForDownload()
+        downloadCount: () => fs.readdirSync(downloadFolder).length,
+
         // Waits until the page has downloaded a file, and returns its { name, contents }. The file is then deleted, so that
         // this can be used again for the next download.
         async waitForDownload() {

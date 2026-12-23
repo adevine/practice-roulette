@@ -96,6 +96,7 @@ test("attached files", async t => {
 
     let [png, jpg] = await setUp();
     await page.clickInListMenu("#exportBtn");
+    await page.click("#exportCsvBtn");
     await page.importFile("export.csv", (await page.waitForDownload()).contents);
     await page.checkEqual("importing an unchanged export keeps all files", [await fileIds(0, 0), await storedFileIds()], [[png, jpg], [png, jpg].sort()]);
 

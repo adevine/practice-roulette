@@ -71,10 +71,12 @@ Planned commits, each small and self-contained, with tests:
     - Save pending edits first. If the lists change during the import (e.g. because a Drive sync finishes), stop and ask the user to try again, as `addFile` does.
     - An import counts as a change like any other: new save time, and saved to Drive if connected.
     - If the browser only has the empty list that new users start with, the imported lists take its place. Afterwards, show the first imported list and a short message.
-3. Zip export, with the question described above.
+3. DONE: Zip export, with the question described above.
+    - The zip has the same CSV file as an export without files, next to the `files` folder.
     - Store files in the zip without compressing them, as PDFs, images and audio hardly get any smaller. This keeps the code simple.
     - Files that are only in Drive are downloaded first. If any aren't available, name them, and let the user continue without them or cancel.
-    - Show that the export is busy, as it can take a while.
+    - The question stays open while the export is busy, showing which file it's at. Cancel stops it.
+    - The zip format used allows at most 4 GB. If anything goes wrong while making it, the user can still export the CSV.
 4. Zip import.
     - Recognize a zip by its first bytes, like in `detectFileType`, not by its name.
     - Safari on a Mac unzips downloads by default, so users may have a folder instead of a zip. Import must accept that folder zipped again by the user: compressed (use the browser's own `DecompressionStream`), inside a folder, and with extra files such as `__MACOSX` and `._` files. If a plain CSV mentions files that aren't available, the message should explain how to do this.
@@ -93,13 +95,13 @@ Known limitations:
 
 To test by hand: opening the CSV in Excel, Numbers and Google Sheets and importing it again, exporting and importing a zip in Safari (including one that was unzipped and zipped again), and both on an iPhone.
 
-### In progress: a calmer user interface (started 2026-12-22)
+### Done: a calmer user interface (2026-12-22)
 
 Goal: the page had become busy, with a bright button for everything. What's used most should stand out, and what's used rarely should be out of the way. Done between steps 2 and 3 of the new export and import. Each is its own commit, so they can be reviewed separately:
 
 1. DONE (0439f94): A "..." menu (`#listMenu`) next to the song list dropdown, with New list, Rename and Delete for the current list, and Export and Import for all lists. It's a `<details>` element instead of a popover, so that it also works on older iPads.
-2. DONE: Quieter buttons in the song rows: outlined like "Add song", in blue, and red for ✖. Plain icons without an outline were tried first, but it was hard to tell that they were buttons. The paperclip is now an inline SVG, as emojis can't be given another color in a way that works in Safari.
-3. DONE: Make the practice buttons stand out: they are larger, bold and solid, and "Add song" is outlined. On phones, the practice buttons are below each other.
+2. DONE (9bc9987): Quieter buttons in the song rows: outlined like "Add song", in blue, and red for ✖. Plain icons without an outline were tried first, but it was hard to tell that they were buttons. The paperclip is now an inline SVG, as emojis can't be given another color in a way that works in Safari.
+3. DONE (9bc9987): Make the practice buttons stand out: they are larger, bold and solid, and "Add song" is outlined. On phones, the practice buttons are below each other.
 
 ### Done: song attachments (planned and finished 2026-12-22)
 

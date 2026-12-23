@@ -32,6 +32,7 @@ If Chrome isn't found, set the `CHROME_PATH` environment variable to where it is
 | list-menu.test.mjs | The ... menu next to the song list dropdown, and whether the buttons fit on every screen size |
 | songs.test.mjs | Data from older versions, and changing songs |
 | export.test.mjs | Exporting the song lists |
+| export-zip.test.mjs | Exporting the song lists with their attached files, as a zip file |
 | import.test.mjs | Importing song lists |
 | links.test.mjs | The attachments panel, and links |
 | files.test.mjs | Adding, opening and deleting sheet music and audio files |

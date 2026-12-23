@@ -157,11 +157,11 @@
         .outlined-btn:hover {
             background-color: #f1f1f1;
         }
-        /* any disabled button in the main card or attachments panel, e.g. while a file is being added */
+        /* any disabled button in the main card or a dialog, e.g. while a file is being added */
         .container button:disabled,
         .container button:disabled:hover,
-        #attachmentsDialog button:disabled,
-        #attachmentsDialog button:disabled:hover {
+        dialog button:disabled,
+        dialog button:disabled:hover {
             background-color: var(--disabled-background);
             color: var(--disabled-text);
             cursor: not-allowed;
@@ -380,7 +380,8 @@
         }
 
         /* ── Attachments panel for a song ────────────────────────────────── */
-        #attachmentsDialog {
+        #attachmentsDialog,
+        #exportDialog {
             width: 500px;
             max-width: 90vw;
             box-sizing: border-box;
@@ -390,10 +391,12 @@
             box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
             color: #333;
         }
-        #attachmentsDialog::backdrop {
+        #attachmentsDialog::backdrop,
+        #exportDialog::backdrop {
             background-color: rgba(0, 0, 0, 0.4);
         }
-        #attachmentsDialog h2 {
+        #attachmentsDialog h2,
+        #exportDialog h2 {
             margin: 0 0 15px;
             font-size: 1.2em;
             overflow-wrap: anywhere; /* lets very long song names wrap */
@@ -453,6 +456,22 @@
         }
         .add-attachment-btn:hover {
             background-color: var(--green-hover);
+        }
+
+        /* ── Question whether to include files in an export ──────────────── */
+        #exportDialog {
+            width: 350px;
+        }
+        #exportDialog button {
+            display: block;
+            width: 100%;
+            margin-top: 10px;
+        }
+        #exportCsvBtn:enabled {
+            color: var(--blue-hover);
+        }
+        #cancelExportBtn {
+            color: #666;
         }
 
         /* ── Image attachment shown over the page ────────────────────────── */
@@ -632,7 +651,7 @@
                     <button id="renameListBtn" onclick="renameCurrentList()">Rename</button>
                     <button id="deleteListBtn" onclick="deleteCurrentList()">Delete</button>
                     <hr>
-                    <button id="exportBtn" onclick="exportAllLists()" title="Download all song lists as a CSV file, e.g. for a spreadsheet program">Export all lists</button>
+                    <button id="exportBtn" onclick="exportAllLists()" title="Download all song lists, e.g. for a spreadsheet program or another browser">Export all lists</button>
                     <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV file">Import lists</button>
                 </div>
             </details>
@@ -701,6 +720,16 @@
             <button id="addFileBtn" class="add-attachment-btn" onclick="document.getElementById('filePicker').click()">Add file</button>
             <button class="list-btn" onclick="closeAttachments()">Close</button>
         </div>
+    </dialog>
+
+    <!-- asks whether to include attached files in an export (see exportAllLists) -->
+    <dialog id="exportDialog" aria-labelledby="exportHeading" onclose="handleExportDialogClosed()">
+        <h2 id="exportHeading">Export all lists</h2>
+        <!-- the text here and in the first button is set in exportAllLists() -->
+        <p id="exportMessage" role="status"></p>
+        <button id="exportZipBtn" class="list-btn" onclick="downloadZipExport()"></button>
+        <button id="exportCsvBtn" class="outlined-btn" onclick="downloadCsvExport()">Song lists only (CSV)</button>
+        <button id="cancelExportBtn" class="outlined-btn" onclick="document.getElementById('exportDialog').close()">Cancel</button>
     </dialog>
 
     <!-- shows an image attachment over the page (see showImage), closed by clicking anywhere on it -->
@@ -1302,14 +1331,12 @@
                 return attachment.url;
             }
             const fileType = Object.values(FILE_TYPES).find(({ mimeType }) => mimeType === attachment.mimeType);
-            // at least 0.1, so that tiny files don't show as 0.0 MB
-            const megabytes = Math.max(attachment.size / (1024 * 1024), 0.1).toFixed(1);
             let driveStatus = "";
             if (gdriveAttachmentFiles) {
                 driveStatus = findDriveAttachmentFiles(attachment.id).length > 0
                     ? ", saved to Google Drive" : ", not saved to Google Drive yet";
             }
-            return `${fileType ? fileType.label : "File"}, ${megabytes} MB${driveStatus}`;
+            return `${fileType ? fileType.label : "File"}, ${getSizeText(attachment.size)}${driveStatus}`;
         }
 
         // Returns an element for using an attachment: a link that opens it, or its name and a player for audio
@@ -1751,22 +1778,111 @@
         }
 
         // ── Export ───────────────────────────────────────────────────────────
-        // "Export all lists" in the menu downloads all song lists as a CSV file, which can be opened in a spreadsheet program. It has
-        // one row for each song. The last cell has one line for each attachment of the song: its name, then " | ", then its
-        // web address or file path.
+        // "Export all lists" in the menu downloads all song lists as a CSV file, which can be opened in a spreadsheet program.
+        // It has one row for each song. The last cell has one line for each attachment of the song: its name, then " | ", then
+        // its web address or file path. If there are attached files, the user can choose a zip file that has them too.
 
         const CSV_COLUMNS = ["List", "Song", "Priority", "Attachments"];
+
+        // An object that stands for the zip export that's being prepared, or null if there is none or it was cancelled
+        let currentZipExport = null;
 
         // Called by "Export all lists" in the menu
         function exportAllLists() {
             // make sure the very latest edits are included
             savePendingEdits();
 
-            // the byte order mark at the start tells Excel that this is UTF-8, so that it shows e.g. accented letters correctly
-            const csv = new Blob(["\uFEFF", createSongListsCsv()], { type: "text/csv;charset=utf-8" });
+            const files = getAllFileAttachments();
+            if (files.length === 0) {
+                downloadCsvExport();
+                return;
+            }
+            const totalSize = files.reduce((total, { size }) => total + size, 0);
+            document.getElementById("exportMessage").textContent =
+                `Your songs have ${countText(files.length, "attached file")}. Do you want to include ${files.length === 1 ? "it" : "them"}?`;
+            document.getElementById("exportZipBtn").textContent = `Include files (zip, ${getSizeText(totalSize)})`;
+            setExportButtonsDisabled(false);
+            document.getElementById("exportDialog").showModal();
+        }
+
+        // Called when the export question is closed in any way, e.g. with its "Cancel" button or the Escape key
+        function handleExportDialogClosed() {
+            currentZipExport = null;
+        }
+
+        function setExportButtonsDisabled(isDisabled) {
+            document.getElementById("exportZipBtn").disabled = isDisabled;
+            document.getElementById("exportCsvBtn").disabled = isDisabled;
+        }
+
+        // Downloads the song lists as a CSV file
+        function downloadCsvExport() {
+            document.getElementById("exportDialog").close(); // does nothing if it's not open
+            downloadFile(createCsvFile(), `${getExportName()}.csv`);
+        }
+
+        // Downloads a zip file with the same CSV file and all attached files
+        async function downloadZipExport() {
+            const zipExport = {};
+            currentZipExport = zipExport;
+            const isCancelled = () => currentZipExport !== zipExport;
+            setExportButtonsDisabled(true);
+
+            // The song lists can change while the files are being loaded (e.g. because a Google Drive sync finishes), so get
+            // everything that depends on them now
+            const name = getExportName();
+            const csvFile = createCsvFile();
+            const filePaths = getExportFilePaths();
+            const attachments = getAllFileAttachments();
+            try {
+                const zipEntries = [await createZipEntry(`${name}.csv`, await csvFile.arrayBuffer())];
+                const missingFiles = [];
+                for (const [index, attachment] of attachments.entries()) {
+                    document.getElementById("exportMessage").textContent =
+                        `Preparing file ${index + 1} of ${attachments.length}. This can take a while...`;
+                    const path = filePaths.get(attachment.id);
+                    const storedFile = await getStoredFile(attachment).catch(e => {
+                        console.warn("Could not load attached file:", e);
+                        return null;
+                    });
+                    if (isCancelled()) {
+                        return;
+                    }
+                    if (storedFile) {
+                        zipEntries.push(await createZipEntry(path, storedFile.contents));
+                    } else {
+                        missingFiles.push(path.replace("files/", ""));
+                    }
+                }
+
+                const driveHint = getGDriveConnectionState() === GDRIVE_CONNECTION_STATE_CONNECTED ? ""
+                    : "If they are saved to Google Drive, connect to it first to include them.\n\n";
+                const question = `These attached files are not available in this browser:\n\n${missingFiles.join("\n")}\n\n` +
+                    `${driveHint}Export without them?`;
+                if (missingFiles.length === 0 || confirm(question)) {
+                    downloadFile(createZip(zipEntries), `${name}.zip`);
+                }
+            } catch (e) {
+                console.warn("Could not create zip file:", e);
+                alert("The zip file could not be created. The attached files may be too big to export together. " +
+                    "You can still export only the song lists.");
+            }
+            if (!isCancelled()) {
+                document.getElementById("exportDialog").close();
+            }
+        }
+
+        // Returns the name of an exported file without its extension, e.g. "practice-roulette-2026-12-22"
+        function getExportName() {
             const now = new Date();
             const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, "0")).join("-");
-            downloadFile(csv, `practice-roulette-${date}.csv`);
+            return `practice-roulette-${date}`;
+        }
+
+        // Returns a CSV file (as a Blob) with all song lists
+        function createCsvFile() {
+            // the byte order mark at the start tells Excel that this is UTF-8, so that it shows e.g. accented letters correctly
+            return new Blob(["\uFEFF", createSongListsCsv()], { type: "text/csv;charset=utf-8" });
         }
 
         // Returns the text of a CSV file with all song lists
@@ -1804,7 +1920,7 @@
         // "files/Minuet - Score.pdf"
         function getExportFilePaths() {
             const paths = new Map();
-            const usedPaths = new Set(); // in lower case, as most computers treat "a.pdf" and "A.pdf" as the same file
+            const usedPaths = new Set(); // as returned by getPathKey
             songLists.flatMap(list => list.songs).forEach(song => {
                 song.attachments.filter(({ type }) => type !== "link").forEach(attachment => {
                     // replace characters that aren't allowed in file names on some computers, and limit the length
@@ -1815,14 +1931,89 @@
                     const ending = extension ? `.${extension}` : "";
 
                     let path = `files/${name}${ending}`;
-                    for (let number = 2; usedPaths.has(path.toLowerCase()); number++) {
+                    for (let number = 2; usedPaths.has(getPathKey(path)); number++) {
                         path = `files/${name} (${number})${ending}`;
                     }
-                    usedPaths.add(path.toLowerCase());
+                    usedPaths.add(getPathKey(path));
                     paths.set(attachment.id, path);
                 });
             });
             return paths;
+        }
+
+        // ── Zip files ────────────────────────────────────────────────────────
+        // The files in the zip are only stored, not compressed, as PDFs, images and audio hardly get any smaller. The format is
+        // described in https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
+
+        // Returns what createZip needs to know about a file, given its path in the zip and its contents (an ArrayBuffer)
+        async function createZipEntry(path, contents) {
+            // a Blob, because browsers can keep those on disk, while many large ArrayBuffers would use a lot of memory
+            return { path, checksum: getChecksum(new Uint8Array(contents)), blob: new Blob([contents]) };
+        }
+
+        // Returns a zip file (as a Blob) with the given entries (from createZipEntry)
+        function createZip(entries) {
+            const now = new Date();
+            const time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1;
+            const date = (now.getFullYear() - 1980) << 9 | (now.getMonth() + 1) << 5 | now.getDate();
+
+            // A zip has a header and the contents for each file, and then a directory that lists all files again. Numbers are
+            // written here as [number of bytes, value].
+            const files = [];
+            const directory = [];
+            let position = 0;
+            entries.forEach(({ path, checksum, blob }) => {
+                const name = new TextEncoder().encode(path);
+                const fileInfo = [
+                    [2, 20],     // the zip version needed to open it: 2.0
+                    [2, 0x0800], // the name is in UTF-8
+                    [2, 0],      // not compressed
+                    [2, time],
+                    [2, date],
+                    [4, checksum],
+                    [4, blob.size], // compressed
+                    [4, blob.size], // uncompressed
+                    [2, name.length],
+                    [2, 0]       // no extra information
+                ];
+                const header = createBytes([[4, 0x04034B50], ...fileInfo]);
+                files.push(header, name, blob);
+                // the zeros are for a comment, the disk number and file attributes, which aren't used
+                directory.push(createBytes([[4, 0x02014B50], [2, 20], ...fileInfo, [2, 0], [2, 0], [2, 0], [4, 0], [4, position]]), name);
+                position += header.length + name.length + blob.size;
+            });
+
+            const directorySize = directory.reduce((total, { length }) => total + length, 0);
+            if (position + directorySize > 0xFFFFFFFF || entries.length > 0xFFFF) {
+                throw new Error("Zip files in this format can be at most 4 GB, with 65,535 files");
+            }
+            const end = createBytes([[4, 0x06054B50], [2, 0], [2, 0], [2, entries.length], [2, entries.length],
+                [4, directorySize], [4, position], [2, 0]]);
+            return new Blob([...files, ...directory, end], { type: "application/zip" });
+        }
+
+        // Returns the bytes for a list of numbers, each [number of bytes, value], with the lowest byte first
+        function createBytes(numbers) {
+            return new Uint8Array(numbers.flatMap(([byteCount, value]) =>
+                Array.from({ length: byteCount }, (_, index) => value >>> (8 * index) & 0xFF)));
+        }
+
+        // The checksum of every possible byte, which makes getChecksum much faster
+        const BYTE_CHECKSUMS = Uint32Array.from({ length: 256 }, (_, byte) => {
+            let checksum = byte;
+            for (let bit = 0; bit < 8; bit++) {
+                checksum = checksum & 1 ? checksum >>> 1 ^ 0xEDB88320 : checksum >>> 1;
+            }
+            return checksum;
+        });
+
+        // Returns the checksum (CRC-32) that zip files use to detect damaged files
+        function getChecksum(bytes) {
+            let checksum = 0xFFFFFFFF;
+            for (let i = 0; i < bytes.length; i++) {
+                checksum = checksum >>> 8 ^ BYTE_CHECKSUMS[(checksum ^ bytes[i]) & 0xFF];
+            }
+            return ~checksum >>> 0;
         }
 
         // Makes the browser download a file with the given contents (a Blob)
@@ -1998,7 +2189,8 @@
             });
         }
 
-        // Returns a file path in a form that can be compared, as computers differ in how they treat upper case and accents
+        // Returns a file path in a form that can be compared. Most computers treat "a.pdf" and "A.pdf" as the same file. Accented
+        // letters can be stored in two ways (as one character, or as a letter followed by an accent), which also count as the same.
         function getPathKey(path) {
             return path.normalize().toLowerCase();
         }
@@ -2727,6 +2919,12 @@
         // Returns a count with its noun, e.g. "1 song" or "2 songs"
         function countText(count, noun) {
             return `${count} ${noun}${count === 1 ? "" : "s"}`;
+        }
+
+        // Returns the size of a file (or several) as text, given its number of bytes, e.g. "1.2 MB"
+        function getSizeText(size) {
+            // at least 0.1, so that tiny files don't show as 0.0 MB
+            return `${Math.max(size / (1024 * 1024), 0.1).toFixed(1)} MB`;
         }
 
         // Enables "Export all lists" in the menu unless there's nothing to export, i.e. all that's left is a single

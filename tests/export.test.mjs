@@ -1,4 +1,4 @@
-// Exporting the song lists as a CSV file
+// Exporting the song lists as a CSV file. See export-zip.test.mjs for exporting attached files too.
 
 import { test } from "node:test";
 import { makeSongLists, openBrowser } from "./helpers.mjs";
@@ -18,6 +18,7 @@ test("exporting to CSV", async t => {
     ]) });
 
     await page.clickInListMenu(EXPORT_BUTTON);
+    await page.click("#exportCsvBtn");
     const { name, contents } = await page.waitForDownload();
     const today = await page.run(() => new Date().toLocaleDateString("sv")); // Swedish dates look like 2026-12-22
     await page.checkEqual("the file name has today's date", name, `practice-roulette-${today}.csv`);
@@ -30,6 +31,7 @@ test("exporting to CSV", async t => {
     await page.click(".song-name", 1);
     await page.type(" by Monti");
     await page.clickInListMenu(EXPORT_BUTTON);
+    await page.click("#exportCsvBtn");
     await page.check("changes made just before exporting are included",
         (await page.waitForDownload()).contents.toString().includes("by Monti"));
 
@@ -67,7 +69,9 @@ test("paths of files", async t => {
         makeFile("3", "Score", "image/png"),
         makeFile("4", 'a/b\\c:d*e?"f"<g>|h', "audio/mpeg"),
         makeFile("5", "../../secret", "audio/wav"),
-        makeFile("6", "x".repeat(300), "audio/mp4")
+        makeFile("6", "x".repeat(300), "audio/mp4"),
+        makeFile("8", "Caf\u00E9", "application/pdf"),
+        makeFile("9", "Cafe\u0301", "application/pdf") // looks the same, but the accent is a separate character
     ]);
     // the same song and attachment names in another list
     songLists[1].songs.push({ id: "copy", name: "Minuet", priority: 1, attachments: [makeFile("7", "Score", "application/pdf")] });
@@ -80,6 +84,8 @@ test("paths of files", async t => {
         "files/Minuet - a-b-c-d-e-f-g-h.mp3",
         "files/Minuet - ..-..-secret.wav",
         `files/Minuet - ${"x".repeat(91)}.m4a`,
+        "files/Minuet - Caf\u00E9.pdf",
+        "files/Minuet - Cafe\u0301 (2).pdf",
         "files/Minuet - Score (3).pdf"
     ]);
     await page.checkEqual("there are no errors in the page", page.errors, []);
