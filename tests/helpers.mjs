@@ -234,6 +234,23 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             }
         },
 
+        // Waits until the page has downloaded a file, and returns its { name, contents }. The file is then deleted, so that
+        // this can be used again for the next download.
+        async waitForDownload() {
+            for (let i = 0; i < 100; i++) {
+                const [name] = fs.readdirSync(downloadFolder);
+                // Chrome gives files another name until they are complete
+                if (name && !name.endsWith(".crdownload") && !name.startsWith(".")) {
+                    const filePath = path.join(downloadFolder, name);
+                    const contents = fs.readFileSync(filePath);
+                    fs.rmSync(filePath);
+                    return { name, contents };
+                }
+                await sleep(50);
+            }
+            throw new Error("Waited 5 seconds in vain for a download");
+        },
+
         // Changes the size of the window, e.g. to that of a phone
         setSize: (width, height) =>
             send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 500 }),
@@ -270,6 +287,9 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     await send("Page.enable");
     await send("Runtime.enable");
     await page.setSize(900, 900);
+    const downloadFolder = fs.mkdtempSync(path.join(os.tmpdir(), "practice-roulette-test-"));
+    test.after(() => fs.rmSync(downloadFolder, { recursive: true }));
+    await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadFolder });
 
     if (hasDrive) {
         page.drive = await startFakeDrive();

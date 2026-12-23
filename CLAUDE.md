@@ -60,7 +60,7 @@ Jazz,,,
 
 Planned commits, each small and self-contained, with tests:
 
-1. CSV export, and remove the old export and import links.
+1. DONE: CSV export, and remove the old export and import links.
     - The file is named e.g. `practice-roulette-2026-12-22.csv`.
     - Rename the button to "Export".
 2. CSV import, with a new "Import" button next to "Export". Check that the buttons still fit on phones.
@@ -183,13 +183,12 @@ Planned commits, each small and self-contained:
 4. DONE (b7b3f5d): Rename list, using the same name rules as new lists (shared promptForListName helper). Changing only the case of a list's own name is allowed.
 5. DONE (6aac8f4): Delete list. Asks for confirmation first, and the Delete button is disabled when only one list is left. Edits still waiting for the delayed save in the deleted list are discarded, and the first remaining list is selected afterwards. Follow-up fix (c48d8f4): "New list" saves to Drive only once, as two quick Drive saves can arrive out of order.
 6. DONE (134da59): Move a song to another list (swapped with step 7 on 2026-12-06). Each song row gets a small move control next to the delete button: a native `<select>` of the other lists laid invisibly over a button face, hidden when there is only one list. Moving uses the row's current values (including unsaved edits), appends the song to the end of the target list, saves once, stays on the current list, and shows a short message that fades away. Rows with no name are not moved. Duplicate song names in the target list are allowed. No multi-select or copy for now. Follow-up fix (1336f98): song names are set through the inputs' value properties, never put into HTML, so names with quotes are kept intact and can't inject HTML or script.
-7. DONE: "Export all lists" (changed from the original plan on 2026-12-06). Export is now only for copying everything to another browser when not using Google Drive. The emailed link carries all lists (names and songs, no ids) as URL-safe base64 JSON in a `songLists` parameter. Opening the link replaces all lists in that browser (asking first if it already has data), removes the parameter from the address bar, and counts as a change (new save time, saved to Drive if connected). Old `?songs=` links are ignored. The button is enabled unless all that's left is a single empty list.
+7. DONE, but replaced by the new export and import above: "Export all lists" (changed from the original plan on 2026-12-06). Export is now only for copying everything to another browser when not using Google Drive. The emailed link carries all lists (names and songs, no ids) as URL-safe base64 JSON in a `songLists` parameter. Opening the link replaces all lists in that browser (asking first if it already has data), removes the parameter from the address bar, and counts as a change (new save time, saved to Drive if connected). Old `?songs=` links are ignored. The button is enabled unless all that's left is a single empty list.
 
 Future:
 
 - The legacy localStorage `songs` key is left in place after migration for rollback safety; remove it in a later cleanup.
 - `browserId` in the Drive file could be replaced by tracking the Drive save time each browser last synced with (see the known limitation below).
-- Export links can get long with many lists and songs, and some email programs cut off `mailto:` links at around 2000 characters.
 
 Known limitations:
 

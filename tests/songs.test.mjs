@@ -1,4 +1,4 @@
-// Song lists: upgrading data saved by older versions, editing, moving and deleting songs, and export and import
+// Song lists: upgrading data saved by older versions, editing, moving and deleting songs
 
 import { test } from "node:test";
 import { isUuid, makeSongLists, openBrowser } from "./helpers.mjs";
@@ -95,30 +95,6 @@ test("changing songs", async t => {
     await page.click(".row-actions .delete-btn", 0);
     await page.checkEqual("deleting a song without attachments doesn't ask first", page.dialogs, []);
     await page.checkEqual("the deleted song is gone", (await songsInList(0)).map(song => song.name), ["New song"]);
-
-    await page.checkEqual("there are no errors in the page", page.errors, []);
-});
-
-test("export and import", async t => {
-    const page = await openBrowser(t);
-    await page.openWith({ songLists: makeSongLists([LINK]) });
-    const encodedLists = await page.run(() => {
-        // the export button opens an email, so catch that and find the link in it
-        let emailAddress;
-        window.open = address => emailAddress = address;
-        exportAllLists();
-        return decodeURIComponent(emailAddress).match(/songLists=([\w-]+)/)[1];
-    });
-    await page.checkEqual("export only has names and priorities", JSON.parse(Buffer.from(encodedLists, "base64url")), [
-        { name: "Recital", songs: [{ name: "Minuet", priority: 50 }, { name: "Csardas", priority: 20 }] },
-        { name: "Jazz", songs: [] }
-    ]);
-
-    await page.openWith({}, `/?songLists=${encodedLists}`);
-    const lists = await page.savedLists();
-    await page.checkEqual("import adds all lists", lists.map(list => list.name), ["Recital", "Jazz"]);
-    await page.check("imported songs get new ids and no attachments",
-        lists[0].songs.every(song => isUuid(song.id) && song.attachments.length === 0), lists);
 
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });

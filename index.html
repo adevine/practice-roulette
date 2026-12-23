@@ -578,7 +578,7 @@
                 <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
                 <button onclick="startPracticeTimer();">Start a practice timer</button>
             </div>
-            <button id="exportBtn" onclick="exportAllLists();">Export all lists</button>
+            <button id="exportBtn" onclick="exportAllLists();" title="Download all song lists as a CSV file, e.g. for a spreadsheet program">Export</button>
         </div>
         <p id="result"></p>
         <div id="pickedAttachments">
@@ -708,9 +708,6 @@
             renderSongTable(getCurrentList().songs);
 
             updateFileStorageNote();
-
-            // done after showing the current lists, so they are visible behind the "replace your lists?" question
-            importSongListsFromUrl();
 
             // if still connected to Google Drive from an earlier visit, finish any uploads that were interrupted by closing
             // the page. Google's script has already loaded here, as window.onload waits for all scripts.
@@ -1627,96 +1624,89 @@
             document.getElementById("timer-controls").innerHTML = "";
         }
 
-        // ── Export and import ────────────────────────────────────────────────
-        // The "Export all lists" button emails a link containing all song lists, which can be opened in another
-        // browser to copy them there (mainly for users who don't sync with Google Drive). The lists are stored in
-        // the link's songLists parameter as URL-safe base64, which survives being put in an email unchanged.
-        const URL_PARAM_SONG_LISTS = "songLists";
+        // ── Export ───────────────────────────────────────────────────────────
+        // The "Export" button downloads all song lists as a CSV file, which can be opened in a spreadsheet program. It has
+        // one row for each song. The last cell has one line for each attachment of the song: its name, then " | ", then its
+        // web address or file path.
 
-        // Encodes text (including any unicode characters) as URL-safe base64: only letters, digits, - and _
-        function encodeBase64Url(text) {
-            const bytes = new TextEncoder().encode(text);
-            const binary = Array.from(bytes, byte => String.fromCharCode(byte)).join("");
-            return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-        }
+        const CSV_COLUMNS = ["List", "Song", "Priority", "Attachments"];
 
-        // The reverse of encodeBase64Url. Throws an error if the text isn't valid base64.
-        function decodeBase64Url(encoded) {
-            const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
-            const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-            return new TextDecoder().decode(bytes);
-        }
-
-        // Called by the "Export all lists" button: opens an email draft containing a link with all the song lists
+        // Called by the "Export" button
         function exportAllLists() {
             // make sure the very latest edits are included
             savePendingEdits();
 
-            // ids are left out to keep the link short, as the importing browser creates its own. Attachments are left
-            // out because the importing browser wouldn't have their files.
-            const exportedLists = songLists.map(list => ({
-                name: list.name,
-                songs: list.songs.map(({ name, priority }) => ({ name, priority }))
-            }));
-            const encodedLists = encodeBase64Url(JSON.stringify(exportedLists));
-            const link = `${window.location.origin}${window.location.pathname}?${URL_PARAM_SONG_LISTS}=${encodedLists}`;
-            const subject = "Your saved song lists from Practice Roulette";
-            const body = `Open this link in a new browser window to transfer your song lists:\n\n${link}`;
-            const mailtoLink = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-
-            window.open(mailtoLink, "_blank");
+            // the byte order mark at the start tells Excel that this is UTF-8, so that it shows e.g. accented letters correctly
+            const csv = new Blob(["\uFEFF", createSongListsCsv()], { type: "text/csv;charset=utf-8" });
+            const now = new Date();
+            const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, "0")).join("-");
+            downloadFile(csv, `practice-roulette-${date}.csv`);
         }
 
-        // Returns true if the data from an export link has the expected shape: a non-empty array of lists, each with
-        // a name and an array of songs that each have a name
-        function isValidExportedLists(lists) {
-            return Array.isArray(lists) && lists.length > 0 && lists.every(list =>
-                typeof list.name === "string" && Array.isArray(list.songs) &&
-                list.songs.every(song => typeof song.name === "string"));
+        // Returns the text of a CSV file with all song lists
+        function createSongListsCsv() {
+            const filePaths = getExportFilePaths();
+            const rows = [CSV_COLUMNS];
+            songLists.forEach(list => {
+                list.songs.forEach(({ name, priority, attachments }) => {
+                    const attachmentLines = attachments.map(attachment => {
+                        const address = attachment.type === "link" ? attachment.url : filePaths.get(attachment.id);
+                        return `${attachment.name.replace(/\s+/g, " ")} | ${address}`;
+                    });
+                    rows.push([list.name, name, priority ?? "", attachmentLines.join("\n")]);
+                });
+                if (list.songs.length === 0) {
+                    rows.push([list.name, "", "", ""]); // so that empty lists are exported too
+                }
+            });
+            return rows.map(row => row.map(createCsvCell).join(",") + "\r\n").join("");
         }
 
-        // If the page was opened from an export link, replaces all song lists in this browser with the ones in the
-        // link (asking first, unless this browser has no data yet)
-        function importSongListsFromUrl() {
-            const urlParams = new URLSearchParams(window.location.search);
-            const encodedLists = urlParams.get(URL_PARAM_SONG_LISTS);
-            if (encodedLists === null) {
-                return;
+        // Returns a value in the form it needs to have in a CSV file
+        function createCsvCell(value) {
+            let text = String(value);
+            // spreadsheet programs would treat text like "=1+1" as a formula, unless it starts with a '. Text that already
+            // looks like that gets another one, so that importing can always remove exactly one.
+            if (typeof value === "string" && /^'*[=+\-@]/.test(text)) {
+                text = `'${text}`;
             }
+            // cells with special characters go between quotes, where any quotes in the text itself are doubled
+            return /[",;\t\r\n]|^\s|\s$/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+        }
 
-            // remove the lists from the address bar whatever happens next, so that reloading doesn't import again
-            urlParams.delete(URL_PARAM_SONG_LISTS);
-            const remainingQuery = urlParams.toString();
-            history.replaceState(null, "", window.location.pathname + (remainingQuery ? `?${remainingQuery}` : "") + window.location.hash);
+        // Returns a Map with the path that each attached file has in an export, by attachment id, e.g.
+        // "files/Minuet - Score.pdf"
+        function getExportFilePaths() {
+            const paths = new Map();
+            const usedPaths = new Set(); // in lower case, as most computers treat "a.pdf" and "A.pdf" as the same file
+            songLists.flatMap(list => list.songs).forEach(song => {
+                song.attachments.filter(({ type }) => type !== "link").forEach(attachment => {
+                    // replace characters that aren't allowed in file names on some computers, and limit the length
+                    const cleanName = `${song.name} - ${attachment.name}`.replace(/[\\/:*?"<>|\s\x00-\x1F]+/g, match =>
+                        match.trim() === "" ? " " : "-");
+                    const name = [...cleanName].slice(0, 100).join("").trim();
+                    const extension = Object.keys(FILE_TYPES).find(key => FILE_TYPES[key].mimeType === attachment.mimeType);
+                    const ending = extension ? `.${extension}` : "";
 
-            let importedLists = null;
-            try {
-                importedLists = JSON.parse(decodeBase64Url(encodedLists));
-            } catch (e) {
-                console.warn("Could not decode song lists in URL:", e);
-            }
-            if (!isValidExportedLists(importedLists)) {
-                alert("The song lists in this link could not be read, so nothing was imported.");
-                return;
-            }
+                    let path = `files/${name}${ending}`;
+                    for (let number = 2; usedPaths.has(path.toLowerCase()); number++) {
+                        path = `files/${name} (${number})${ending}`;
+                    }
+                    usedPaths.add(path.toLowerCase());
+                    paths.set(attachment.id, path);
+                });
+            });
+            return paths;
+        }
 
-            const listsText = count => count === 1 ? "1 song list" : `${count} song lists`;
-            const question = `This will replace your ${listsText(songLists.length)} in this browser ` +
-                `with the ${listsText(importedLists.length)} from the link. Continue?`;
-            if (hasLocalData() && !confirm(question)) {
-                return;
-            }
-
-            savePendingEdits();
-            songLists = importedLists.map(list =>
-                createSongList(list.name, list.songs.map(song => createSong(song.name, song.priority))));
-            currentListId = songLists[0].id;
-            localStorage.setItem(LOCAL_STORAGE_CURRENT_LIST_ID_KEY, currentListId);
-            // counts as a change like any other edit, so a later Google Drive sync doesn't replace it with older data
-            persistSongLists();
-            renderListSelector();
-            renderSongTable(getCurrentList().songs);
-            showToast(`Imported ${listsText(songLists.length)}`);
+        // Makes the browser download a file with the given contents (a Blob)
+        function downloadFile(contents, fileName) {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(contents);
+            link.download = fileName;
+            link.click();
+            // the browser may still be reading the file after click() returns, so only clean up a minute later
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000);
         }
 
         // ── Google Drive: connection (GIS Implicit Flow) ─────────────────────
@@ -2312,7 +2302,7 @@
             return `${count} ${noun}${count === 1 ? "" : "s"}`;
         }
 
-        // Enables the "Export all lists" button unless there's nothing to export, i.e. all that's left is a single
+        // Enables the "Export" button unless there's nothing to export, i.e. all that's left is a single
         // empty list. Called whenever the lists change or are redrawn.
         function updateExportButton() {
             document.getElementById("exportBtn").disabled = !hasLocalData();
