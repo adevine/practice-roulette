@@ -25,7 +25,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 
 Track current updates and next steps here in this section.
 
-### In progress: new export and import (planned 2026-12-22)
+### Done, but still to be tested on an iPhone: new export and import (planned 2026-12-22, finished 2026-12-23)
 
 Goal: replace the emailed export link with files. Export downloads all song lists as a CSV that opens well in a spreadsheet program, or as a zip file with that CSV and the attached files. A new Import button reads both.
 
@@ -71,16 +71,18 @@ Planned commits, each small and self-contained, with tests:
     - Save pending edits first. If the lists change during the import (e.g. because a Drive sync finishes), stop and ask the user to try again, as `addFile` does.
     - An import counts as a change like any other: new save time, and saved to Drive if connected.
     - If the browser only has the empty list that new users start with, the imported lists take its place. Afterwards, show the first imported list and a short message.
-3. DONE: Zip export, with the question described above.
+3. DONE (01a31c0): Zip export, with the question described above.
     - The zip has the same CSV file as an export without files, next to the `files` folder.
     - Store files in the zip without compressing them, as PDFs, images and audio hardly get any smaller. This keeps the code simple.
     - Files that are only in Drive are downloaded first. If any aren't available, name them, and let the user continue without them or cancel.
     - The question stays open while the export is busy, showing which file it's at. Cancel stops it.
     - The zip format used allows at most 4 GB. If anything goes wrong while making it, the user can still export the CSV.
-4. Zip import.
+4. DONE: Zip import.
     - Recognize a zip by its first bytes, like in `detectFileType`, not by its name.
     - Safari on a Mac unzips downloads by default, so users may have a folder instead of a zip. Import must accept that folder zipped again by the user: compressed (use the browser's own `DecompressionStream`), inside a folder, and with extra files such as `__MACOSX` and `._` files. If a plain CSV mentions files that aren't available, the message should explain how to do this.
-    - If a file in the zip is identical to the one already attached, keep that one, so it isn't uploaded to Drive again.
+    - If a file in the zip is identical to one already in the app (the same size and checksum, whatever its name), that one is kept, so it isn't uploaded to Drive again. If it's different, it replaces the old one under a new id.
+    - Files mentioned in the CSV that aren't in the zip can still come from the app, as with a CSV import.
+    - `checkAndStoreFile` has the checks that files added by hand also go through. If any file fails them, nothing is imported.
 
 Security rules, as an imported file can come from someone else:
 
@@ -93,7 +95,7 @@ Known limitations:
 - Exporting very many large files can use too much memory, especially on phones. That's why the question shows the total size.
 - Spreadsheet programs can change values when saving, e.g. turn a song named "3-4" into a date.
 
-To test by hand: opening the CSV in Excel, Numbers and Google Sheets and importing it again, exporting and importing a zip in Safari (including one that was unzipped and zipped again), and both on an iPhone.
+Tested by hand on 2026-12-23: editing the CSV in a spreadsheet program and importing it again, and exporting and importing a zip in Safari, including one that was unzipped and zipped again. Still to test: export, import and the "..." menu on an iPhone.
 
 ### Done: a calmer user interface (2026-12-22)
 

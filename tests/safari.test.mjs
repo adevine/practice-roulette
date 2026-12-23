@@ -34,6 +34,8 @@ test("Safari's engine", { skip: canRun ? false : "needs a Mac with Apple's comma
     await t.test("the picked song's sheet music has links", () => assert.equal(results.linkCount, 4));
     await t.test("its audio has working players", () =>
         assert.deepEqual(results.playerDurations.map(duration => duration > 0), [true, true, true, true]));
+    await t.test("a compressed zip file can be imported", () =>
+        assert.deepEqual(results.importedTypes, [null, "application/pdf", "image/png", "audio/mp4"]));
     await t.test("text in buttons and text boxes is as large as in Chrome", () =>
         assert.deepEqual(results.fontSizes, ["13.333px", "13.333px"]));
 });
@@ -63,11 +65,19 @@ async function testInPage() {
     for (let i = 0; i < 100 && !(getPlayers().length === 4 && getPlayers().every(player => player.duration > 0)); i++) {
         await new Promise(resolve => setTimeout(resolve, 50));
     }
-    return {
+    const results = {
         goodFileProblems,
         badFileProblems,
         linkCount: document.querySelectorAll('#pickedAttachments a[href^="blob:"]').length,
         playerDurations: getPlayers().map(player => player.duration),
         fontSizes: [".add-song-btn", ".song-name"].map(selector => getComputedStyle(document.querySelector(selector)).fontSize)
     };
+
+    // a zip file made by a Mac, which is compressed. This comes last, as importing shows another list.
+    const zip = await (await fetch("/tests/sample-files/zipped-by-mac.zip")).blob();
+    const { csvEntry, zipFiles } = await findExportInZip(zip);
+    await importSongLists(readSongListsFromRows(readCsvRows(await unpackZipEntry(zip, csvEntry))), zip, zipFiles);
+    results.importedTypes = songLists.find(({ name }) => name === "Recital").songs
+        .flatMap(song => song.attachments).map(({ mimeType }) => mimeType);
+    return results;
 }

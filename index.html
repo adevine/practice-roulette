@@ -652,11 +652,11 @@
                     <button id="deleteListBtn" onclick="deleteCurrentList()">Delete</button>
                     <hr>
                     <button id="exportBtn" onclick="exportAllLists()" title="Download all song lists, e.g. for a spreadsheet program or another browser">Export all lists</button>
-                    <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV file">Import lists</button>
+                    <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV or zip file">Import lists</button>
                 </div>
             </details>
             <!-- the file picker itself is hidden, and opened by "Import lists" in the menu -->
-            <input type="file" id="importPicker" accept=".csv,text/csv" hidden onchange="importPickedFile()">
+            <input type="file" id="importPicker" accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed" hidden onchange="importPickedFile()">
         </div>
 
         <table id="songTable">
@@ -1509,33 +1509,10 @@
         // Checks and stores a file, and attaches it to a row's song. Returns null if it was added, otherwise a message
         // explaining the problem.
         async function addFile(row, file) {
-            if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
-                return `Files can be at most ${MAX_FILE_SIZE_MB} MB.`;
-            }
-
             const id = crypto.randomUUID();
-            let fileType = null;
-            try {
-                fileType = await detectFileType(file);
-                if (!fileType) {
-                    const labels = Object.values(FILE_TYPES).map(({ label }) => label).join(", ");
-                    return `Only these types of files can be added: ${labels}.`;
-                }
-                // the contents are stored as plain bytes, because Safari can't store Blob or File objects in private windows
-                const contents = await file.arrayBuffer();
-                if (!await canBrowserOpen(contents, fileType)) {
-                    return "This browser can't open it. The file may be damaged.";
-                }
-
-                // ask the browser not to delete our data when it's low on space. It may refuse, and we don't wait for
-                // the answer, as the file is stored either way.
-                navigator.storage?.persist?.();
-                await useFileStore("readwrite", store => store.put({ mimeType: fileType.mimeType, contents }, id));
-            } catch (e) {
-                console.warn("Could not store file:", e);
-                return e?.name === "QuotaExceededError"
-                    ? "There is not enough space left in this browser's storage."
-                    : "It could not be stored in this browser.";
+            const { problem, fileType } = await checkAndStoreFile(file, id);
+            if (problem) {
+                return problem;
             }
 
             const name = file.name.replace(/\.[^.]+$/, "") || file.name; // without the extension, e.g. ".pdf"
@@ -1550,6 +1527,40 @@
             row.song.attachments.push(attachment);
             saveAttachments(row);
             return null;
+        }
+
+        // Checks a file, and stores it in this browser under the given attachment id. Returns { fileType } with one of the
+        // FILE_TYPES if that worked, or { problem } with a message for the user if it didn't. SECURITY: every file that is
+        // added or imported must go through this.
+        async function checkAndStoreFile(file, attachmentId) {
+            if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+                return { problem: `Files can be at most ${MAX_FILE_SIZE_MB} MB.` };
+            }
+            try {
+                const fileType = await detectFileType(file);
+                if (!fileType) {
+                    const labels = Object.values(FILE_TYPES).map(({ label }) => label).join(", ");
+                    return { problem: `Only these types of files can be added: ${labels}.` };
+                }
+                // the contents are stored as plain bytes, because Safari can't store Blob or File objects in private windows
+                const contents = await file.arrayBuffer();
+                if (!await canBrowserOpen(contents, fileType)) {
+                    return { problem: "This browser can't open it. The file may be damaged." };
+                }
+
+                // ask the browser not to delete our data when it's low on space. It may refuse, and we don't wait for
+                // the answer, as the file is stored either way.
+                navigator.storage?.persist?.();
+                await useFileStore("readwrite", store => store.put({ mimeType: fileType.mimeType, contents }, attachmentId));
+                return { fileType };
+            } catch (e) {
+                console.warn("Could not store file:", e);
+                return {
+                    problem: e?.name === "QuotaExceededError"
+                        ? "There is not enough space left in this browser's storage."
+                        : "It could not be stored in this browser."
+                };
+            }
         }
 
         // Returns which of the FILE_TYPES a file is, or null if it's none of them. SECURITY: this looks at the first
@@ -1942,8 +1953,9 @@
         }
 
         // ── Zip files ────────────────────────────────────────────────────────
-        // The files in the zip are only stored, not compressed, as PDFs, images and audio hardly get any smaller. The format is
-        // described in https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
+        // In the zip files made here, the files are only stored, not compressed, as PDFs, images and audio hardly get any smaller.
+        // Zip files made by other programs, which usually are compressed, can be read too. The format is described in
+        // https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
 
         // Returns what createZip needs to know about a file, given its path in the zip and its contents (an ArrayBuffer)
         async function createZipEntry(path, contents) {
@@ -2007,6 +2019,100 @@
             return checksum;
         });
 
+        // Returns whether a file is a zip file, by looking at its first bytes, as its name can be wrong
+        async function isZipFile(file) {
+            const bytes = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+            return String.fromCharCode(...bytes) === "PK\x03\x04";
+        }
+
+        // Returns the entries in the directory of a zip file, which say where its files are, without unpacking them. SECURITY:
+        // a zip file can come from someone else, so anything in it can be wrong on purpose.
+        async function readZipDirectory(zip) {
+            // the last part of a zip has the position of the directory. It's 22 bytes, but can be followed by a comment.
+            const lastPart = new DataView(await zip.slice(-(22 + 0xFFFF)).arrayBuffer());
+            let end = lastPart.byteLength - 22;
+            while (end >= 0 && lastPart.getUint32(end, true) !== 0x06054B50) {
+                end--;
+            }
+            if (end < 0) {
+                throw new ImportError("The zip file is incomplete or damaged.");
+            }
+            const directorySize = lastPart.getUint32(end + 12, true);
+            const directoryPosition = lastPart.getUint32(end + 16, true);
+            const directory = new DataView(await zip.slice(directoryPosition, directoryPosition + directorySize).arrayBuffer());
+
+            const entries = [];
+            let position = 0;
+            // each entry has 46 bytes, followed by its path, extra information and a comment
+            while (position + 46 <= directory.byteLength && directory.getUint32(position, true) === 0x02014B50) {
+                const getNumber2 = offset => directory.getUint16(position + offset, true);
+                const getNumber4 = offset => directory.getUint32(position + offset, true);
+                const pathLength = getNumber2(28);
+                const path = new TextDecoder().decode(new Uint8Array(directory.buffer, position + 46, pathLength));
+                entries.push({
+                    path: path.replaceAll("\\", "/"), // some programs on Windows use backslashes
+                    isEncrypted: (getNumber2(8) & 1) === 1,
+                    compressionMethod: getNumber2(10),
+                    checksum: getNumber4(16),
+                    compressedSize: getNumber4(20),
+                    size: getNumber4(24),
+                    headerPosition: getNumber4(42)
+                });
+                position += 46 + pathLength + getNumber2(30) + getNumber2(32);
+            }
+            return entries;
+        }
+
+        // Returns the contents (an ArrayBuffer) of a file in a zip, given its entry from readZipDirectory
+        async function unpackZipEntry(zip, entry) {
+            const fail = problem => {
+                throw new ImportError(`"${entry.path.split("/").pop()}" in the zip file ${problem}`);
+            };
+            if (entry.isEncrypted) {
+                fail("is protected with a password.");
+            }
+
+            // the contents come after a header of 30 bytes, the path and extra information
+            const header = new DataView(await zip.slice(entry.headerPosition, entry.headerPosition + 30).arrayBuffer());
+            if (header.byteLength < 30) {
+                fail("is damaged.");
+            }
+            const start = entry.headerPosition + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+            let stream = zip.slice(start, start + entry.compressedSize).stream();
+            if (entry.compressionMethod === 8) {
+                try {
+                    stream = stream.pipeThrough(new DecompressionStream("deflate-raw"));
+                } catch (e) {
+                    fail("is compressed, which this browser is too old for.");
+                }
+            } else if (entry.compressionMethod !== 0) {
+                fail("is compressed in a way that isn't supported.");
+            }
+
+            // SECURITY: a tiny zip can unpack to something enormous, so don't rely on the size it mentions, but stop as soon as
+            // it's too much
+            const reader = stream.getReader();
+            const parts = [];
+            let size = 0;
+            while (true) {
+                const { done, value } = await reader.read().catch(() => fail("is damaged."));
+                if (done) {
+                    break;
+                }
+                parts.push(value);
+                size += value.length;
+                if (size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+                    reader.cancel().catch(() => {}); // it doesn't matter if this fails, as the rest isn't used
+                    fail(`is too big. Files can be at most ${MAX_FILE_SIZE_MB} MB.`);
+                }
+            }
+            const contents = await new Blob(parts).arrayBuffer();
+            if (size !== entry.size || getChecksum(new Uint8Array(contents)) !== entry.checksum) {
+                fail("is damaged.");
+            }
+            return contents;
+        }
+
         // Returns the checksum (CRC-32) that zip files use to detect damaged files
         function getChecksum(bytes) {
             let checksum = 0xFFFFFFFF;
@@ -2027,12 +2133,13 @@
         }
 
         // ── Import ───────────────────────────────────────────────────────────
-        // "Import lists" in the menu reads a CSV file made by an export, possibly changed in a spreadsheet program. Its song lists
-        // are added, or replace the lists with the same name. The steps are:
-        //   1. readCsvRows turns the file into rows of cells
-        //   2. readSongListsFromRows turns those into song lists, and checks that everything is valid
-        //   3. planImport works out what changes, and which attached files to keep, without changing anything yet
-        //   4. importSongLists asks for confirmation if needed, and makes the changes
+        // "Import lists" in the menu reads a CSV or zip file made by an export, possibly changed in a spreadsheet program. Its
+        // song lists are added, or replace the lists with the same name. The steps are:
+        //   1. findExportInZip finds the CSV file and the attached files in a zip file
+        //   2. readCsvRows turns the CSV file into rows of cells
+        //   3. readSongListsFromRows turns those into song lists, and checks that everything is valid
+        //   4. planImport works out what changes, and which attached files to add or keep, without changing anything yet
+        //   5. importSongLists asks for confirmation if needed, and makes the changes
 
         // An error with a message for the user, saying why a file can't be imported
         class ImportError extends Error {}
@@ -2046,14 +2153,39 @@
             const button = document.getElementById("importBtn");
             button.disabled = true;
             try {
-                const rows = readCsvRows(await file.arrayBuffer());
-                await importSongLists(readSongListsFromRows(rows));
+                const zip = await isZipFile(file) ? file : null;
+                const { csvEntry, zipFiles } = zip ? await findExportInZip(zip) : { zipFiles: new Map() };
+                const csv = zip ? await unpackZipEntry(zip, csvEntry) : await file.arrayBuffer();
+                await importSongLists(readSongListsFromRows(readCsvRows(csv)), zip, zipFiles);
             } catch (e) {
                 console.warn("Import failed:", e);
                 const reason = e instanceof ImportError ? e.message : "Something went wrong while reading or storing it.";
                 alert(`"${file.name}" was not imported. ${reason}`);
             }
             button.disabled = false;
+        }
+
+        // Finds the parts of an export in a zip file. Returns {
+        //     csvEntry: the zip entry of the CSV file with the song lists
+        //     zipFiles: a Map with the zip entries of all other files, by their path as used in the CSV file (see getPathKey)
+        // }
+        // The zip can also be made by the user, from the folder that's left after unzipping an export. Safari on a Mac does that
+        // by itself after downloading. Then everything is usually inside a folder, together with hidden files that Macs add.
+        async function findExportInZip(zip) {
+            const entries = (await readZipDirectory(zip)).filter(({ path }) =>
+                !path.split("/").some(part => part === "__MACOSX" || part.startsWith("._")));
+            const csvEntries = entries.filter(({ path }) => /\.csv$/i.test(path));
+            if (csvEntries.length === 0) {
+                throw new ImportError("There is no CSV file with song lists in it.");
+            }
+            if (csvEntries.length > 1) {
+                throw new ImportError("There is more than one CSV file in it, so it's not clear which one has the song lists.");
+            }
+            const [csvEntry] = csvEntries;
+            const folder = csvEntry.path.slice(0, csvEntry.path.lastIndexOf("/") + 1);
+            const zipFiles = new Map(entries.filter(({ path }) => path.startsWith(folder))
+                .map(entry => [getPathKey(entry.path.slice(folder.length)), entry]));
+            return { csvEntry, zipFiles };
         }
 
         // Returns the rows of a CSV file, each an array with the text of its cells
@@ -2195,16 +2327,37 @@
             return path.normalize().toLowerCase();
         }
 
-        // Works out what importing the given lists (from readSongListsFromRows) would do, without changing anything.
+        // Returns a Map with the checksums of the attached files in the app, by attachment id. Only includes files with the same
+        // size as a file in the zip, as the others can't be identical to any of those.
+        async function getChecksumsToCompare(zipFiles) {
+            const sizes = new Set([...zipFiles.values()].map(({ size }) => size));
+            const checksums = new Map();
+            for (const file of getAllFileAttachments().filter(({ size }) => sizes.has(size))) {
+                try {
+                    const storedFile = await getStoredFile(file);
+                    if (storedFile) {
+                        checksums.set(file.id, getChecksum(new Uint8Array(storedFile.contents)));
+                    }
+                } catch (e) {
+                    console.warn("Could not load attached file:", e); // the one in the zip will be used
+                }
+            }
+            return checksums;
+        }
+
+        // Works out what importing the given lists (from readSongListsFromRows) would do, without changing anything. Also needs
+        // the files in the zip (from findExportInZip), and checksums of files in the app (from getChecksumsToCompare).
         // Returns {
         //     lists:         the imported lists, in their final form
         //     allLists:      all lists in the app after the import, including those
+        //     newFiles:      files to add from the zip, each { attachment, zipEntry }. The attachment's type, mimeType and size
+        //                    still need to be filled in, as they are only known after unpacking the file.
         //     copies:        attached files that will be used twice, so need copying, each { from, to } (both attachments)
         //     deletedFiles:  attachments whose files are no longer used
         //     missingFiles:  names of files that are mentioned, but not available
         //     replacements:  a description of each list that will be replaced, e.g. '"Jazz", deleting 2 songs and 1 file'
         // }
-        function planImport(importedLists) {
+        function planImport(importedLists, zipFiles, checksums) {
             const filePaths = getExportFilePaths();
             const oldFiles = getAllFileAttachments();
             const oldFilesByPath = new Map(oldFiles.map(file => [getPathKey(filePaths.get(file.id)), file]));
@@ -2216,17 +2369,30 @@
             const getFileIds = lists => lists.flatMap(list => list.songs).flatMap(song => song.attachments)
                 .filter(({ type }) => type !== "link").map(({ id }) => id);
             const usedFileIds = new Set(getFileIds(untouchedLists));
+            const newFiles = [];
             const copies = [];
             const missingFiles = [];
 
-            // Returns the final attachment for an imported { name, path }, using a file that's already in the app
+            // Returns the final attachment for an imported { name, path }, using a file from the zip or one already in the app
             const findFile = ({ name, path }, song, oldSong) => {
                 const mimeType = FILE_TYPES[path.split(".").pop().toLowerCase()]?.mimeType;
                 const unusedFiles = (oldSong?.attachments ?? []).filter(({ type, id }) => type !== "link" && !usedFileIds.has(id));
-                // First look in the same song. Otherwise look everywhere, as the song may have been renamed or moved.
-                const oldFile = unusedFiles.find(file => getPathKey(filePaths.get(file.id)) === getPathKey(path))
-                    ?? unusedFiles.find(file => file.name === name && file.mimeType === mimeType)
-                    ?? oldFilesByPath.get(getPathKey(path));
+                const zipEntry = zipFiles.get(getPathKey(path));
+                const isIdentical = file => file.size === zipEntry.size && checksums.get(file.id) === zipEntry.checksum;
+
+                // First look in the same song. Otherwise look everywhere, as the song may have been renamed or moved. If the zip
+                // has the file, only an identical one will do. That one is kept, so that it isn't uploaded to Drive again.
+                const oldFile = zipEntry
+                    ? [...unusedFiles, ...oldFiles].find(isIdentical)
+                    : unusedFiles.find(file => getPathKey(filePaths.get(file.id)) === getPathKey(path))
+                        ?? unusedFiles.find(file => file.name === name && file.mimeType === mimeType)
+                        ?? oldFilesByPath.get(getPathKey(path));
+                if (!oldFile && zipEntry) {
+                    const fileName = path.split("/").pop().replace(/\.[^.]+$/, "");
+                    const attachment = { id: crypto.randomUUID(), type: null, name: name || fileName, mimeType: null, size: null };
+                    newFiles.push({ attachment, zipEntry });
+                    return attachment;
+                }
                 if (!oldFile) {
                     missingFiles.push(`${song.name} - ${name || path}`);
                     return null;
@@ -2276,16 +2442,19 @@
                     .filter(([count]) => count > 0).map(([count, noun]) => countText(count, noun));
                 return `"${oldList.name}"${deletions.length > 0 ? `, deleting ${deletions.join(" and ")}` : ""}`;
             });
-            return { lists, allLists, copies, deletedFiles, missingFiles, replacements };
+            return { lists, allLists, newFiles, copies, deletedFiles, missingFiles, replacements };
         }
 
         // Adds the given lists (from readSongListsFromRows) to the app, replacing any with the same name after asking for
-        // confirmation. Either everything is imported, or nothing changes and an ImportError is thrown.
-        async function importSongLists(importedLists) {
+        // confirmation. If they are from a zip file, also needs that zip and the files in it (from findExportInZip). Either
+        // everything is imported, or nothing changes and an ImportError is thrown.
+        async function importSongLists(importedLists, zip, zipFiles) {
             // so that the very latest edits are taken into account
             savePendingEdits();
             const listsBefore = JSON.stringify(songLists);
-            const { lists, allLists, copies, deletedFiles, missingFiles, replacements } = planImport(importedLists);
+            const checksums = await getChecksumsToCompare(zipFiles);
+            const { lists, allLists, newFiles, copies, deletedFiles, missingFiles, replacements } =
+                planImport(importedLists, zipFiles, checksums);
 
             if (replacements.length > 0) {
                 const addedCount = lists.length - replacements.length;
@@ -2299,6 +2468,18 @@
 
             // store everything before changing any list, so that a problem here changes nothing
             try {
+                for (const [index, { attachment, zipEntry }] of newFiles.entries()) {
+                    showToast(`Importing file ${index + 1} of ${newFiles.length}...`);
+                    const fileName = zipEntry.path.split("/").pop();
+                    const file = new File([await unpackZipEntry(zip, zipEntry)], fileName);
+                    const { problem, fileType } = await checkAndStoreFile(file, attachment.id);
+                    if (problem) {
+                        throw new ImportError(`There is a problem with "${fileName}" in the zip file: ${problem}`);
+                    }
+                    attachment.type = fileType.attachmentType;
+                    attachment.mimeType = fileType.mimeType;
+                    attachment.size = file.size;
+                }
                 for (const { from, to } of copies) {
                     const storedFile = await getStoredFile(from);
                     if (!storedFile) {
@@ -2311,7 +2492,7 @@
                     throw new ImportError("Your song lists changed in the meantime. Please try again.");
                 }
             } catch (e) {
-                deleteAttachedFiles(copies.map(({ to }) => to));
+                deleteAttachedFiles([...newFiles.map(({ attachment }) => attachment), ...copies.map(({ to }) => to)]);
                 throw e;
             }
 
@@ -2319,12 +2500,14 @@
             persistSongLists();
             switchToList(lists[0].id);
             deleteAttachedFiles(deletedFiles);
-            syncFilesWithDrive(); // uploads any copied files
+            syncFilesWithDrive(); // uploads any new or copied files
 
             showToast(`Imported ${countText(lists.length, "song list")}`);
             if (missingFiles.length > 0) {
-                alert("The song lists were imported, but without these attached files, as they are not in this browser:\n\n" +
-                    missingFiles.join("\n"));
+                const zipHint = zip ? "" : "\n\nTo add them, export the lists together with their files, and import that zip file. " +
+                    "If your computer has already unzipped it, compress the whole folder into a zip file again first.";
+                alert(`The song lists were imported, but without these attached files, as they are not in ${zip ? "the zip file or " : ""}` +
+                    `this browser:\n\n${missingFiles.join("\n")}${zipHint}`);
             }
         }
 
