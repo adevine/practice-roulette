@@ -14,6 +14,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 - Again, simple, static structure. HTML content is 4-spaced indented, with appropriate comments.
 - No build step. Pushing to Github alone is enough to trigger a deploy.
 - No new dependencies, frameworks or services without asking first.
+- Tests are in the `tests` folder, and use only Node's built-in test runner and Chrome. Run them all with `node --test` after every change to index.html, and add tests for new features. See tests/README.md. They are excluded from the website in `_config.yml`.
 - No special dashes anywhere (i.e. endash or emdash). Just use hyphens instead.
 - Browser storage is shared with the sister apps. localStorage, IndexedDB and the Cache API belong to the whole origin (https://www.alexdevine.com), not to a path, so /violin-tuner/ and /call-and-response/ see the same data. Therefore:
     - Prefix all NEW storage names with `practiceRoulette`, e.g. a localStorage key `practiceRoulette.someKey`. This matches the style suggested in call-and-response (`callAndResponse.key`).
@@ -24,7 +25,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 
 Track current updates and next steps here in this section.
 
-### In progress: song attachments (planned 2026-12-22)
+### Done: song attachments (planned and finished 2026-12-22)
 
 Goal: users can add attachments to any song, and see them when that song is picked to practice. There are 3 types:
 
@@ -68,15 +69,15 @@ Planned commits, each small and self-contained:
     - A row whose name is blank is currently dropped when saving. If its song has attachments, keep the last saved name instead.
     - Export only names and priorities, so links don't include attachments the other browser can't open.
 2. DONE (b5800eb): Links: the 📎 button and the attachments panel (a native `<dialog>`). Asks for confirmation before deleting a song that has attachments, and mentions attachments when deleting a list. The panel closes if the song table is redrawn, e.g. when a Drive sync replaces the lists. Attachments are always shown through `createAttachmentElement`, which checks the address with `parseWebAddress`.
-3. DONE (6c3ca68, except the iPhone test below): Files, stored in this browser only. Several files can be added at once.
+3. DONE (6c3ca68): Files, stored in this browser only. Several files can be added at once.
     - Ask the browser to keep our data (`navigator.storage.persist()`) when the first file is added. It may refuse.
     - Show a clear message if a file is too big, is not an allowed type, can't be played, or doesn't fit in the browser's storage.
     - Deleting an attachment, song or list also deletes its files.
     - Load files when the panel opens, so that opening one is a direct click on a real link. Safari may block a new tab opened after a wait.
-    - STILL TO DO: test adding a photo on an iPhone, as its photos are often HEIC, which is not an allowed type.
+    - Adding a photo on an iPhone works (tested by hand on 2026-12-22), although HEIC, which iPhones often use for photos, is not an allowed type.
     - Update privacy-practiceroulette.html in the adevine.github.io repo, which currently says only the practice list is stored. Cover files in the browser and in Drive.
 4. DONE (746db94): Show the picked song's attachments when practicing, in `#pickedAttachments`. They are only redrawn when a different song is picked or the picked song's attachments change, not on every tick of the countdown, or audio would stop. When the timer picks a different song, any audio playing stops. If it picks the same song again, the audio keeps playing.
-5. DONE: Sync files to Drive, in the "Google Drive: syncing attached files" section of the JavaScript.
+5. DONE (5f6960d): Sync files to Drive, in the "Google Drive: syncing attached files" section of the JavaScript.
     - `syncFilesWithDrive` does everything: it gets the list of files in Drive, does pending deletes, then uploads files that are missing from Drive. It runs after a list sync, after files are added or deleted, and on page load if still connected. Syncs are queued so that only one runs at a time. A failed upload is tried again on the next sync.
     - It must never run before the song lists are loaded, as they decide which files are in use. Google's script finishes loading before `window.onload`, so don't call it from `initGoogleDrive`.
     - All uploads use Drive's resumable upload type, as the others only allow files up to 5 MB.

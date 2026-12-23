@@ -1,0 +1,308 @@
+// Shared code for the tests: opens the page in a hidden copy of Chrome, and clicks, types and looks around in it like a
+// user would. It controls Chrome through its built-in DevTools protocol, so no test libraries are needed.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { startFakeDrive } from "./fake-drive.mjs";
+
+const REPO_FOLDER = path.join(import.meta.dirname, "..");
+export const SAMPLE_FILES_FOLDER = path.join(import.meta.dirname, "sample-files");
+
+const CHROME_PATHS = [
+    process.env.CHROME_PATH, // set this if Chrome isn't found
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium"
+];
+
+const CONTENT_TYPES = { ".html": "text/html", ".png": "image/png", ".wav": "audio/wav" };
+
+export const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+// Serves the files in this repo, as GitHub Pages would. Also has an empty page at /blank, used to set up saved data
+// before the real page opens.
+export async function startWebServer() {
+    const server = http.createServer((request, response) => {
+        const urlPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+        if (urlPath === "/blank") {
+            response.setHeader("Content-Type", "text/html");
+            response.end("<!DOCTYPE html>");
+            return;
+        }
+        const filePath = path.join(REPO_FOLDER, urlPath === "/" ? "index.html" : urlPath);
+        if (!filePath.startsWith(REPO_FOLDER) || !fs.existsSync(filePath)) {
+            response.statusCode = 404;
+            response.end();
+            return;
+        }
+        response.setHeader("Content-Type", CONTENT_TYPES[path.extname(filePath)] ?? "application/octet-stream");
+        response.end(fs.readFileSync(filePath));
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://localhost:${server.address().port}`;
+    return { url, stop: () => { server.closeAllConnections(); server.close(); } };
+}
+
+// Starts Chrome with a new, empty profile that is deleted afterwards, so your own Chrome isn't affected
+async function startChrome() {
+    const chromePath = CHROME_PATHS.find(chromePath => chromePath && fs.existsSync(chromePath));
+    assert.ok(chromePath, "Chrome was not found. Set the CHROME_PATH environment variable to where it is.");
+
+    const profileFolder = fs.mkdtempSync(path.join(os.tmpdir(), "practice-roulette-test-"));
+    const chrome = spawn(chromePath, [
+        "--headless=new",
+        "--remote-debugging-port=0", // picks any free port
+        "--no-first-run",
+        "--mute-audio",
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost", // no access to the internet
+        `--user-data-dir=${profileFolder}`,
+        "about:blank"
+    ], { stdio: ["ignore", "ignore", "pipe"] });
+
+    // Chrome prints the address for controlling it when it's ready
+    const host = await new Promise((resolve, reject) => {
+        let output = "";
+        chrome.stderr.on("data", data => {
+            output += data;
+            const match = output.match(/ws:\/\/([^/]+)\//);
+            if (match) {
+                resolve(match[1]);
+            }
+        });
+        setTimeout(() => reject(new Error(`Chrome did not start: ${output}`)), 20000).unref();
+    });
+
+    const stop = async () => {
+        const hasExited = new Promise(resolve => chrome.once("exit", resolve));
+        chrome.kill();
+        await hasExited;
+        fs.rmSync(profileFolder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    };
+    return { host, stop };
+}
+
+// Opens a browser for a test, and closes it when the test ends. Returns an object with everything a test needs to use
+// the page and to check what it did. With { hasDrive: true }, it can connect to a fake Google Drive, page.drive.
+export async function openBrowser(test, { hasDrive = false } = {}) {
+    const webServer = await startWebServer();
+    test.after(webServer.stop);
+    const chrome = await startChrome();
+    test.after(chrome.stop);
+
+    const tabs = async () => (await fetch(`http://${chrome.host}/json`)).json();
+    const tab = (await tabs()).find(({ type }) => type === "page");
+    const socket = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise(resolve => socket.onopen = resolve);
+    test.after(() => socket.close());
+
+    let lastCommandId = 0;
+    const waitingCommands = new Map();
+    let onPageLoaded = null;
+
+    // Sends a DevTools protocol command to Chrome, see https://chromedevtools.github.io/devtools-protocol/
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+        lastCommandId++;
+        waitingCommands.set(lastCommandId, { resolve, reject });
+        socket.send(JSON.stringify({ id: lastCommandId, method, params }));
+    });
+
+    const page = {
+        drive: null,
+        dialogs: [],         // the text of every alert, confirm and prompt shown so far
+        errors: [],          // every JavaScript error in the page so far
+        acceptDialogs: true, // whether to click OK or Cancel in them
+        promptText: "",      // what to type into prompts
+
+        // Runs a function inside the page and returns its result. It can use everything in index.html's script, but
+        // nothing from the test, except for any arguments passed after it.
+        async run(pageFunction, ...args) {
+            const expression = `(${pageFunction})(...${JSON.stringify(args)})`;
+            const { result, exceptionDetails } =
+                await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+            if (exceptionDetails) {
+                throw new Error(`Error in page: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+            }
+            return result.value;
+        },
+
+        // Waits until a function inside the page returns something true
+        async waitFor(pageFunction, ...args) {
+            for (let i = 0; i < 100; i++) {
+                if (await page.run(pageFunction, ...args)) {
+                    return;
+                }
+                await sleep(50);
+            }
+            throw new Error(`Waited 5 seconds in vain for: ${pageFunction}`);
+        },
+
+        async goTo(urlPath) {
+            const isLoaded = new Promise(resolve => onPageLoaded = resolve);
+            await send("Page.navigate", { url: webServer.url + urlPath });
+            await isLoaded;
+        },
+
+        reload: () => page.goTo("/"),
+
+        // Opens the page as a browser that only has the given data in its local storage, e.g. { songLists: [...] }
+        async openWith(savedData = {}, urlPath = "/") {
+            await page.goTo("/blank");
+            await page.run(async savedData => {
+                localStorage.clear();
+                Object.entries(savedData).forEach(([key, value]) =>
+                    localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value)));
+                await new Promise((resolve, reject) => {
+                    const request = indexedDB.deleteDatabase("practiceRoulette");
+                    request.onsuccess = resolve;
+                    request.onerror = reject;
+                });
+            }, savedData);
+            await page.goTo(urlPath);
+        },
+
+        // Clicks the middle of an element. If several match the selector, the index says which one, starting at 0.
+        async click(selector, index = 0) {
+            const position = await page.run((selector, index) => {
+                const element = document.querySelectorAll(selector)[index];
+                if (!element) {
+                    throw new Error(`Nothing to click for ${selector} number ${index}`);
+                }
+                element.scrollIntoView({ block: "center" });
+                const { x, y, width, height } = element.getBoundingClientRect();
+                return { x: x + width / 2, y: y + height / 2 };
+            }, selector, index);
+            for (const type of ["mousePressed", "mouseReleased"]) {
+                await send("Input.dispatchMouseEvent", { type, ...position, button: "left", clickCount: 1 });
+            }
+            await sleep(50);
+        },
+
+        // Types into whatever has the focus
+        type: text => send("Input.insertText", { text }),
+
+        async pressKey(key) {
+            const keyCode = { Enter: 13, Escape: 27 }[key];
+            const params = { key, code: key, windowsVirtualKeyCode: keyCode };
+            await send("Input.dispatchKeyEvent", { type: "keyDown", ...params, text: key === "Enter" ? "\r" : undefined });
+            await send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+            await sleep(50);
+        },
+
+        // Chooses files in the attachments panel, and waits until they have been added or refused. They are the names of
+        // files in the sample-files folder, or full paths.
+        async addFiles(...fileNames) {
+            const { root } = await send("DOM.getDocument");
+            const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#filePicker" });
+            const files = fileNames.map(fileName => path.resolve(SAMPLE_FILES_FOLDER, fileName));
+            await send("DOM.setFileInputFiles", { nodeId, files });
+            await page.waitFor(() => document.getElementById("filePicker").files.length === 0
+                && !document.getElementById("addFileBtn").disabled);
+        },
+
+        openAttachments: (rowIndex = 0) => page.click(".attachments-btn", rowIndex),
+        isAttachmentsPanelOpen: () => page.run(() => document.getElementById("attachmentsDialog").open),
+
+        text: (selector, index = 0) =>
+            page.run((selector, index) => document.querySelectorAll(selector)[index].textContent, selector, index),
+        allTexts: selector =>
+            page.run(selector => [...document.querySelectorAll(selector)].map(element => element.textContent), selector),
+        count: selector => page.run(selector => document.querySelectorAll(selector).length, selector),
+
+        // The song lists as saved in local storage, and the attachments of one of their songs
+        savedLists: () => page.run(() => JSON.parse(localStorage.getItem("songLists"))),
+        savedAttachments: async (listIndex = 0, songIndex = 0) =>
+            (await page.savedLists())[listIndex].songs[songIndex].attachments,
+        // The attachment ids of all files stored in the browser
+        storedFileIds: () => page.run(() => useFileStore("readonly", store => store.getAllKeys())),
+
+        // Clicks the Google Drive button, and waits until everything has been synced
+        async clickDriveButton() {
+            await page.click("#gdriveBtn");
+            await sleep(100);
+            await page.waitForDriveSync();
+        },
+        async waitForDriveSync() {
+            // one sync can start another, so check a few times
+            for (let i = 0; i < 6; i++) {
+                await sleep(50);
+                await page.run(() => fileSyncQueue);
+            }
+        },
+
+        tabUrls: async () => (await tabs()).map(({ url }) => url),
+
+        // Checks are reported one by one, and the test carries on after a failed one
+        check: (name, isOk, details = "") =>
+            test.test(name, () => assert.ok(isOk, `This is not true. ${details && JSON.stringify(details, null, 4)}`)),
+        checkEqual: (name, actual, expected) =>
+            test.test(name, () => assert.deepEqual(actual, expected))
+    };
+
+    socket.onmessage = event => {
+        const { id, method, params, result, error } = JSON.parse(event.data);
+        if (id) {
+            const { resolve, reject } = waitingCommands.get(id);
+            error ? reject(new Error(error.message)) : resolve(result);
+        } else if (method === "Page.loadEventFired") {
+            onPageLoaded?.();
+        } else if (method === "Runtime.exceptionThrown") {
+            page.errors.push(params.exceptionDetails.exception?.description);
+        } else if (method === "Page.javascriptDialogOpening") {
+            page.dialogs.push(params.message);
+            send("Page.handleJavaScriptDialog", { accept: page.acceptDialogs, promptText: page.promptText });
+        }
+    };
+    await send("Page.enable");
+    await send("Runtime.enable");
+    await send("Emulation.setDeviceMetricsOverride", { width: 900, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    if (hasDrive) {
+        page.drive = await startFakeDrive();
+        test.after(page.drive.stop);
+        // runs before the page's own script: sends requests for Google Drive to the fake one, and replaces Google's
+        // sign-in script (which can't be loaded in the tests) with one that always signs in
+        await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${setUpFakeGoogle})("${page.drive.url}")` });
+    }
+    return page;
+}
+
+// Note this runs inside the page, not in Node
+function setUpFakeGoogle(fakeDriveUrl) {
+    const realFetch = window.fetch;
+    window.fetch = (url, options) => realFetch(String(url).replace("https://www.googleapis.com", fakeDriveUrl), options);
+    window.google = {
+        accounts: {
+            oauth2: {
+                initTokenClient: ({ callback }) => ({
+                    requestAccessToken: () => setTimeout(() => callback({ access_token: "test-token", expires_in: 3600 }))
+                }),
+                revoke: (token, callback) => callback()
+            }
+        }
+    };
+    // like the real sign-in script, this is ready before window.onload
+    document.addEventListener("DOMContentLoaded", () => window.initGoogleDrive?.());
+}
+
+// Two song lists to start with: "Recital" with the songs "Minuet" and "Csardas", and "Jazz" with no songs. The
+// attachments, if any, are for Minuet.
+export function makeSongLists(attachments = []) {
+    return [
+        {
+            id: "recital",
+            name: "Recital",
+            songs: [
+                { id: "minuet", name: "Minuet", priority: 50, attachments },
+                { id: "csardas", name: "Csardas", priority: 20, attachments: [] }
+            ]
+        },
+        { id: "jazz", name: "Jazz", songs: [] }
+    ];
+}
+
+export const isUuid = text => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(text);
