@@ -576,7 +576,8 @@
         <h3>Add a file</h3>
         <p id="fileNote">
             Sheet music (PDF, JPG, PNG, WebP) or audio (MP3, M4A, WAV), up to 100 MB each.
-            Files are stored only in this browser, so keep your own copies too.
+            <!-- the text is set in updateFileStorageNote() -->
+            <span id="fileStorageNote"></span>
         </p>
         <!-- the file picker itself is hidden, and opened by the "Add file" button. Note its accept list only limits what
              the picker offers, so the actual check is in detectFileType(). -->
@@ -616,6 +617,9 @@
         const LOCAL_STORAGE_GDRIVE_TOKEN_KEY = "gat"; // the actual GDrive access token
         const LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY = "gdriveTokenExpiresAt"; // the time any previously retrieved GDrive access token will expire, in ISO Date String format
 
+        // New key names start with the app's name, as local storage is shared with the other apps on www.alexdevine.com
+        const LOCAL_STORAGE_PENDING_DRIVE_DELETES_KEY = "practiceRoulette.pendingDriveDeletes"; // ids of deleted attachments whose files may still need deleting from GDrive
+
         const DEFAULT_SONG_LIST_NAME = "Default Song List";
 
         // Attached files are stored in IndexedDB, as localStorage only has room for about 5 MB. Like localStorage, it's
@@ -648,7 +652,7 @@
 
         // Attachments
         let attachmentsRow = null;  // the song table row whose attachments panel is open, otherwise null
-        const fileUrls = new Map(); // temporary "blob:" addresses for attached files opened so far, by attachment id
+        const fileUrls = new Map(); // promises of temporary "blob:" addresses for attached files opened so far, by attachment id
 
         // Picking songs and the practice timer
         let pickedSong = null;                // the song most recently picked to practice, or null if there is none
@@ -661,6 +665,9 @@
         let gdriveTokenClient = null;           // Google's token client, set once the Google sign-in script has loaded
         let isLoadingGDriveAccessToken = false; // true while waiting for Google to return an access token
         let gdriveFileId = null;                // cached to avoid repeated Drive list calls - ID of where songs.json is saved
+        let gdriveAttachmentFiles = null;       // the attached files saved in Drive, each { id, name }, or null if not known yet
+        let fileSyncQueue = Promise.resolve();  // finishes when all file syncs started so far have, so they run one at a time
+        let isDriveFullMessageShown = false;    // so that the user is only told once that their Drive is full
 
         // ── Page startup ─────────────────────────────────────────────────────
         // Start here: what happens when the page loads.
@@ -670,8 +677,14 @@
             renderListSelector();
             renderSongTable(getCurrentList().songs);
 
+            updateFileStorageNote();
+
             // done after showing the current lists, so they are visible behind the "replace your lists?" question
             importSongListsFromUrl();
+
+            // if still connected to Google Drive from an earlier visit, finish any uploads that were interrupted by closing
+            // the page. Google's script has already loaded here, as window.onload waits for all scripts.
+            syncFilesWithDrive();
         };
 
         // Only the song name and priority text boxes trigger the delayed save. The move dropdown in each row also fires
@@ -765,6 +778,12 @@
 
             // save to google drive - note saveToDrive is fire-and-forget and a no-op when disconnected
             saveToDrive(songLists, getBrowserId(), saveTime);
+        }
+
+        // Returns all attached files (not links) of all songs in all lists
+        function getAllFileAttachments() {
+            return songLists.flatMap(list => list.songs).flatMap(song => song.attachments)
+                .filter(attachment => attachment.type !== "link");
         }
 
         // Returns true unless this browser only has what a brand new user starts with: a single list with no songs
@@ -885,7 +904,7 @@
             cancelPendingEdits();
             songLists = songLists.filter(list => list !== currentList);
             persistSongLists();
-            deleteStoredFiles(currentList.songs.flatMap(song => song.attachments));
+            deleteAttachedFiles(currentList.songs.flatMap(song => song.attachments));
             switchToList(songLists[0].id);
         }
 
@@ -970,7 +989,7 @@
                 pickedSong.attachments = [];
                 renderPickedAttachments();
             }
-            deleteStoredFiles(row.song.attachments);
+            deleteAttachedFiles(row.song.attachments);
         }
 
         // Fills a song row's move dropdown with every list except the current one. The first option is only a heading,
@@ -1105,6 +1124,7 @@
             attachmentList.innerHTML = "";
             attachments.forEach(attachment => {
                 const item = document.createElement("li");
+                item.attachment = attachment;
                 item.innerHTML = `
                     <div class="attachment-info">
                         <div class="attachment-name"></div>
@@ -1114,15 +1134,24 @@
                     <button class="delete-btn">Remove</button>
                 `;
                 item.querySelector(".attachment-name").append(createAttachmentElement(attachment));
-                item.querySelector(".attachment-details").textContent = getAttachmentDetails(attachment);
                 item.querySelector(".list-btn").onclick = () => renameAttachment(attachment);
                 item.querySelector(".delete-btn").onclick = () => removeAttachment(attachment);
                 attachmentList.append(item);
             });
+            updateAttachmentDetails();
             document.getElementById("noAttachments").hidden = attachments.length > 0;
         }
 
-        // Returns the small text shown under an attachment's name: the address of a link, or e.g. "PDF, 1.2 MB" for a file
+        // Updates the small text under each attachment in the panel, e.g. after a file has been saved to Google Drive.
+        // Redrawing the whole panel instead would stop any audio that's playing.
+        function updateAttachmentDetails() {
+            document.querySelectorAll("#attachmentList li").forEach(item => {
+                item.querySelector(".attachment-details").textContent = getAttachmentDetails(item.attachment);
+            });
+        }
+
+        // Returns the small text shown under an attachment's name: the address of a link, or for a file its type, size and
+        // (when connected to Google Drive) whether it's saved there, e.g. "PDF, 1.2 MB, saved to Google Drive"
         function getAttachmentDetails(attachment) {
             if (attachment.type === "link") {
                 return attachment.url;
@@ -1130,7 +1159,12 @@
             const fileType = Object.values(FILE_TYPES).find(({ mimeType }) => mimeType === attachment.mimeType);
             // at least 0.1, so that tiny files don't show as 0.0 MB
             const megabytes = Math.max(attachment.size / (1024 * 1024), 0.1).toFixed(1);
-            return `${fileType ? fileType.label : "File"}, ${megabytes} MB`;
+            let driveStatus = "";
+            if (gdriveAttachmentFiles) {
+                driveStatus = findDriveAttachmentFiles(attachment.id).length > 0
+                    ? ", saved to Google Drive" : ", not saved to Google Drive yet";
+            }
+            return `${fileType ? fileType.label : "File"}, ${megabytes} MB${driveStatus}`;
         }
 
         // Returns an element for using an attachment: a link that opens it, or its name and a player for audio
@@ -1150,14 +1184,23 @@
 
         // Fills an element made by createAttachmentElement with a link or audio player for an attached file
         async function fillFileElement(element, attachment) {
-            const fileUrl = await getFileUrl(attachment.id);
+            const message = document.createElement("div");
+            message.className = "attachment-missing";
+            element.append(message);
+            // files already in this browser are read almost instantly, so only show this when it takes longer
+            const loadingTimeoutId = setTimeout(() => message.textContent = "Loading...", 300);
+
+            const fileUrl = await getFileUrl(attachment);
+            clearTimeout(loadingTimeoutId);
             if (!fileUrl) {
-                // e.g. the song came from another browser through Google Drive, which doesn't sync files yet
-                const message = document.createElement("div");
-                message.className = "attachment-missing";
-                message.textContent = "This file is not stored in this browser";
-                element.append(message);
-            } else if (attachment.type === "audio") {
+                // e.g. the song was synced from another browser, but its file wasn't
+                message.textContent = getGDriveConnectionState() === GDRIVE_CONNECTION_STATE_CONNECTED
+                    ? "This file could not be loaded. It may not be saved to Google Drive yet by the browser it was added in."
+                    : "This file is not stored in this browser";
+                return;
+            }
+            message.remove();
+            if (attachment.type === "audio") {
                 const player = document.createElement("audio");
                 player.controls = true;
                 player.src = fileUrl;
@@ -1248,7 +1291,7 @@
             const attachments = attachmentsRow.song.attachments;
             attachments.splice(attachments.indexOf(attachment), 1);
             saveAttachments(attachmentsRow);
-            deleteStoredFiles([attachment]);
+            deleteAttachedFiles([attachment]);
         }
 
         // Saves after any change to the attachments of a row's song, and redraws them wherever they are shown
@@ -1285,6 +1328,7 @@
             }
             button.disabled = false;
             button.textContent = "Add file";
+            syncFilesWithDrive();
         }
 
         // Checks and stores a file, and attaches it to a row's song. Returns null if it was added, otherwise a message
@@ -1325,7 +1369,7 @@
             if (!row?.isConnected) {
                 // the table was redrawn while the file was being chosen or stored, e.g. because a Google Drive sync
                 // finished (row is null if that happened before the file was chosen)
-                deleteStoredFiles([attachment]);
+                deleteAttachedFiles([attachment]);
                 return "The song list changed while the file was being added. Please try again.";
             }
             row.song.attachments.push(attachment);
@@ -1403,32 +1447,43 @@
             return URL.createObjectURL(new Blob([contents], { type: mimeType }));
         }
 
-        // Returns a temporary address (see createFileUrl) for an attached file, which can be used in links, images and
-        // players until the page is closed. Returns null if the file isn't stored in this browser.
-        async function getFileUrl(attachmentId) {
-            if (!fileUrls.has(attachmentId)) {
-                try {
-                    const storedFile = await useFileStore("readonly", store => store.get(attachmentId));
-                    if (!storedFile) {
-                        return null;
-                    }
-                    fileUrls.set(attachmentId, createFileUrl(storedFile.contents, storedFile.mimeType));
-                } catch (e) {
-                    console.warn("Could not read stored file:", e);
-                    return null;
-                }
+        // Returns (a promise of) a temporary address for an attached file, which can be used in links, images and players
+        // until the page is closed. If the file isn't stored in this browser, it's downloaded from Google Drive first.
+        // Gives null if the file isn't available.
+        function getFileUrl(attachment) {
+            // keeping the promise, instead of the address, means a file shown in two places is only downloaded once
+            if (!fileUrls.has(attachment.id)) {
+                fileUrls.set(attachment.id, loadFileUrl(attachment));
             }
-            return fileUrls.get(attachmentId);
+            return fileUrls.get(attachment.id);
         }
 
-        // Deletes the stored files of the given attachments (links have none, so they are skipped). Fire-and-forget:
-        // only logs a warning if it fails, as the attachments themselves are already gone.
-        async function deleteStoredFiles(attachments) {
-            for (const { id, type } of attachments) {
-                if (type === "link") {
-                    continue;
+        // Does the actual work for getFileUrl
+        async function loadFileUrl(attachment) {
+            try {
+                const storedFile = await useFileStore("readonly", store => store.get(attachment.id))
+                    ?? await downloadFileFromDrive(attachment);
+                if (storedFile) {
+                    return createFileUrl(storedFile.contents, storedFile.mimeType);
                 }
-                URL.revokeObjectURL(fileUrls.get(id));
+            } catch (e) {
+                console.warn("Could not load attached file:", e);
+            }
+            fileUrls.delete(attachment.id); // so that it's tried again next time
+            return null;
+        }
+
+        // Deletes the files of the given attachments (links have none, so they are skipped) from this browser, and from
+        // Google Drive once connected. Call this after removing the attachments from the song lists. Fire-and-forget:
+        // only logs a warning if it fails, as the attachments themselves are already gone.
+        async function deleteAttachedFiles(attachments) {
+            const ids = attachments.filter(({ type }) => type !== "link").map(({ id }) => id);
+            if (ids.length === 0) {
+                return;
+            }
+            savePendingDriveDeletes([...getPendingDriveDeletes(), ...ids]);
+            for (const id of ids) {
+                fileUrls.get(id)?.then(url => URL.revokeObjectURL(url));
                 fileUrls.delete(id);
                 try {
                     await useFileStore("readwrite", store => store.delete(id));
@@ -1436,6 +1491,7 @@
                     console.warn("Could not delete stored file:", e);
                 }
             }
+            syncFilesWithDrive();
         }
 
         // ── Picking songs and the practice timer ─────────────────────────────
@@ -1703,7 +1759,7 @@
         }
 
         // Called by Google with a new access token (or an error), after connecting or reconnecting to Google Drive
-        function handleGDriveToken(response) {
+        async function handleGDriveToken(response) {
             isLoadingGDriveAccessToken = false;
 
             if (response.error) {
@@ -1716,7 +1772,9 @@
             const gdriveTokenExpiresAt = new Date(Date.now() + (response.expires_in * 1000));
             localStorage.setItem(LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY, gdriveTokenExpiresAt.toISOString());
             updateGDriveButtonBasedOnConnectionState();
-            syncWithDriveAndRefreshUI();
+            await syncWithDriveAndRefreshUI();
+            // only after the song lists are settled, as they decide which files are needed
+            syncFilesWithDrive();
         }
 
         // Called by the Google Drive button in the header: connects, reconnects or disconnects depending on the state
@@ -1739,7 +1797,9 @@
                     gdriveTokenClient.requestAccessToken({ prompt: '' });
                     break;
                 case GDRIVE_CONNECTION_STATE_CONNECTED:
-                    if (confirm('Are you sure you want to stop syncing your song lists with your Google Drive account?')) {
+                    const filesText = getAllFileAttachments().length === 0 ? '' :
+                        ' Attached files that you have not opened in this browser before will not be available here until you connect again.';
+                    if (confirm(`Are you sure you want to stop syncing your song lists with your Google Drive account?${filesText}`)) {
                         disconnectGDrive();
                     }
                     break;
@@ -1760,13 +1820,26 @@
         // Forgets the access token (and Drive file id), without contacting Google
         function setGDriveDisconnected() {
             gdriveFileId = null;
+            gdriveAttachmentFiles = null;
             localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_KEY);
             localStorage.removeItem(LOCAL_STORAGE_GDRIVE_TOKEN_EXPIRES_AT_KEY);
             updateGDriveButtonBasedOnConnectionState();
         }
 
+        // Sets the note in the attachments panel about where files are stored, to match the current connection state
+        function updateFileStorageNote() {
+            let text = 'Files are stored only in this browser, so keep your own copies too.';
+            if (getGDriveConnectionState() === GDRIVE_CONNECTION_STATE_CONNECTED) {
+                text = 'Files are also saved to your Google Drive.';
+            } else if (getGDriveAccessToken() !== null) {
+                text = 'New files will be saved to your Google Drive once it is reconnected.';
+            }
+            document.getElementById('fileStorageNote').textContent = text;
+        }
+
         // Sets the Google Drive button's text, style and tooltip to match the current connection state
         function updateGDriveButtonBasedOnConnectionState() {
+            updateFileStorageNote();
             const btn = document.getElementById('gdriveBtn');
             btn.className = '';
             btn.disabled = false;
@@ -1989,6 +2062,190 @@
                 console.warn('Failed to save to Google Drive:', e);
             }
         }
+
+        // ── Google Drive: syncing attached files ─────────────────────────────
+        // Each attached file is saved as a separate file in Drive's hidden app data folder, named after its attachment id.
+        // The contents of a file never change, so syncing only means uploading files that aren't in Drive yet, and
+        // deleting those whose attachment was deleted. Files are downloaded when they are first needed (see getFileUrl).
+
+        function getDriveFileName(attachmentId) {
+            return `attachment-${attachmentId}`;
+        }
+
+        // Returns the Drive files, each { id, name }, holding an attached file. Normally none or one, but there can be more
+        // if two browsers uploaded the same file at the same time.
+        function findDriveAttachmentFiles(attachmentId) {
+            return (gdriveAttachmentFiles ?? []).filter(({ name }) => name === getDriveFileName(attachmentId));
+        }
+
+        // Saves any new attached files to Google Drive, and deletes the files of deleted attachments there. Call this
+        // whenever there may be something to do. Fire-and-forget: does nothing when not connected, and only logs a
+        // warning if something fails, as it's tried again on the next sync.
+        function syncFilesWithDrive() {
+            fileSyncQueue = fileSyncQueue.then(runFileSync).catch(e => console.warn('Failed to sync files with Google Drive:', e));
+        }
+
+        // Does the actual work for syncFilesWithDrive
+        async function runFileSync() {
+            if (songLists.length === 0) {
+                return; // the page is still loading, so we don't know yet which files are in use
+            }
+            const isNothingToDo = getAllFileAttachments().length === 0 && getPendingDriveDeletes().length === 0;
+            if (isNothingToDo || getGDriveConnectionState() !== GDRIVE_CONNECTION_STATE_CONNECTED) {
+                return;
+            }
+            await loadDriveAttachmentFiles();
+            await deletePendingDriveFiles();
+
+            for (const attachment of getAllFileAttachments()) {
+                if (findDriveAttachmentFiles(attachment.id).length === 0) {
+                    try {
+                        await uploadFileToDrive(attachment);
+                    } catch (e) {
+                        console.warn('Failed to upload file to Google Drive:', e);
+                        if (e.isDriveFull) {
+                            showDriveFullMessage(attachment);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tells the user that their Google Drive is full, unless they have already been told since opening the page
+        function showDriveFullMessage(attachment) {
+            if (!isDriveFullMessageShown) {
+                isDriveFullMessageShown = true;
+                alert(`Your Google Drive is full, so "${attachment.name}" could not be saved there. It is still stored in this browser.`);
+            }
+        }
+
+        // Throws an error if Google Drive's response says that a request failed
+        async function checkDriveResponse(response) {
+            if (!response.ok) {
+                const error = new Error(`Drive request failed: ${response.status}`);
+                error.isDriveFull = response.status === 403 && (await response.text()).includes('storageQuotaExceeded');
+                throw error;
+            }
+        }
+
+        // Sends a request to Google Drive with the access token, and returns the response. Throws an error if it failed.
+        async function requestDrive(url, options = {}) {
+            const headers = { ...options.headers, Authorization: `Bearer ${getGDriveAccessToken()}` };
+            const response = await fetch(url, { ...options, headers });
+            await checkDriveResponse(response);
+            return response;
+        }
+
+        // Gets the list of attached files saved in Drive into gdriveAttachmentFiles. This is everything in the app data
+        // folder, so it includes songs.json too, which does no harm.
+        async function loadDriveAttachmentFiles() {
+            const files = [];
+            let pageToken = '';
+            do {
+                // Drive returns long lists in several pages
+                const response = await requestDrive('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder' +
+                    `&fields=nextPageToken,files(id,name)&pageSize=1000&pageToken=${encodeURIComponent(pageToken)}`);
+                const data = await response.json();
+                files.push(...data.files);
+                pageToken = data.nextPageToken ?? '';
+            } while (pageToken);
+            gdriveAttachmentFiles = files;
+            updateAttachmentDetails();
+        }
+
+        // Uploads an attached file to Drive, if it's stored in this browser
+        async function uploadFileToDrive(attachment) {
+            const storedFile = await useFileStore('readonly', store => store.get(attachment.id));
+            if (!storedFile) {
+                return; // e.g. added in another browser, which hasn't uploaded it yet
+            }
+
+            // Drive's "resumable" upload is the only kind that allows files over 5 MB. The first request sends the file's
+            // name, and returns the address to upload the contents to.
+            const name = getDriveFileName(attachment.id);
+            const startResponse = await requestDrive('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, parents: ['appDataFolder'] })
+            });
+            const uploadResponse = await fetch(startResponse.headers.get('Location'), {
+                method: 'PUT',
+                body: new Blob([storedFile.contents], { type: storedFile.mimeType })
+            });
+            await checkDriveResponse(uploadResponse);
+
+            const { id } = await uploadResponse.json();
+            gdriveAttachmentFiles?.push({ id, name }); // null if the user disconnected in the meantime
+            updateAttachmentDetails();
+        }
+
+        // Downloads an attached file from Drive, and stores it in this browser. Returns { mimeType, contents }, or null if
+        // it's not in Drive or Drive is not connected.
+        async function downloadFileFromDrive(attachment) {
+            if (getGDriveConnectionState() !== GDRIVE_CONNECTION_STATE_CONNECTED) {
+                return null;
+            }
+            if (findDriveAttachmentFiles(attachment.id).length === 0) {
+                // another browser may have uploaded it since we last looked
+                await loadDriveAttachmentFiles();
+            }
+            const [driveFile] = findDriveAttachmentFiles(attachment.id);
+            if (!driveFile) {
+                return null;
+            }
+
+            const response = await requestDrive(`https://www.googleapis.com/drive/v3/files/${driveFile.id}?alt=media`);
+            const contents = await response.arrayBuffer();
+            // SECURITY: detect the type from the contents again, instead of trusting what the song lists say. M4A files can't
+            // be recognized without their name, which isn't saved.
+            const fileName = attachment.mimeType === FILE_TYPES.m4a.mimeType ? 'file.m4a' : 'file';
+            const fileType = await detectFileType(new File([contents], fileName));
+            if (!fileType) {
+                throw new Error('Unrecognized type of file in Drive');
+            }
+
+            const storedFile = { mimeType: fileType.mimeType, contents };
+            // don't store it if the attachment was deleted during the download
+            if (getAllFileAttachments().some(({ id }) => id === attachment.id)) {
+                try {
+                    await useFileStore('readwrite', store => store.put(storedFile, attachment.id));
+                } catch (e) {
+                    // e.g. not enough space, but it can still be opened now
+                    console.warn('Could not store file downloaded from Google Drive:', e);
+                }
+            }
+            return storedFile;
+        }
+
+        // The ids of deleted attachments are remembered in local storage until their files are deleted from Drive, as
+        // Drive may not be connected at the time
+        function getPendingDriveDeletes() {
+            return JSON.parse(localStorage.getItem(LOCAL_STORAGE_PENDING_DRIVE_DELETES_KEY)) ?? [];
+        }
+
+        function savePendingDriveDeletes(attachmentIds) {
+            localStorage.setItem(LOCAL_STORAGE_PENDING_DRIVE_DELETES_KEY, JSON.stringify(attachmentIds));
+        }
+
+        // Deletes the files of deleted attachments from Drive. This is permanent, as files in the app data folder can't be
+        // moved to the trash. Files that no song refers to are never deleted for that reason alone, because another
+        // browser's song lists may still need them.
+        async function deletePendingDriveFiles() {
+            for (const attachmentId of getPendingDriveDeletes()) {
+                // the attachment can be back in use if the user chose to replace the lists here with the ones from Drive
+                if (!getAllFileAttachments().some(({ id }) => id === attachmentId)) {
+                    for (const driveFile of findDriveAttachmentFiles(attachmentId)) {
+                        await requestDrive(`https://www.googleapis.com/drive/v3/files/${driveFile.id}`, { method: 'DELETE' });
+                        gdriveAttachmentFiles = gdriveAttachmentFiles?.filter(file => file !== driveFile) ?? null;
+                    }
+                }
+                // read the list again, as more may have been added in the meantime
+                savePendingDriveDeletes(getPendingDriveDeletes().filter(id => id !== attachmentId));
+            }
+        }
+
+        // ── Browser id ───────────────────────────────────────────────────────
 
         // Returns this browser's unique id, creating it the first time
         function getBrowserId() {
