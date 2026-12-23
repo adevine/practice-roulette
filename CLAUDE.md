@@ -60,11 +60,14 @@ Jazz,,,
 
 Planned commits, each small and self-contained, with tests:
 
-1. DONE: CSV export, and remove the old export and import links.
+1. DONE (2ba68e1): CSV export, and remove the old export and import links.
     - The file is named e.g. `practice-roulette-2026-12-22.csv`.
     - Rename the button to "Export".
-2. CSV import, with a new "Import" button next to "Export". Check that the buttons still fit on phones.
-    - Replaced lists keep their id. Songs with the same name in a replaced list keep their id and any files the CSV mentions, matched by attachment name. Delete the files that are no longer used, but only after the new lists are saved.
+2. DONE: CSV import, with a new "Import" button next to "Export". On phones, both are on a line below the practice buttons.
+    - Replaced lists keep their id. Songs with the same name in a replaced list keep their id. Files that are no longer used are deleted, but only after the new lists are saved.
+    - A file the CSV mentions is looked for in the same song first, by its path and then by its name and type. Otherwise it's looked for by its path in the whole app, so that songs that were renamed or moved in the spreadsheet keep their files.
+    - If a file ends up in two songs (e.g. because a list was renamed in the spreadsheet, so it's imported next to the old one), it's copied under a new id. Otherwise deleting one song would delete the other's file.
+    - If the CSV has no Priority or Attachments column, songs that are already in the app keep their own.
     - Save pending edits first. If the lists change during the import (e.g. because a Drive sync finishes), stop and ask the user to try again, as `addFile` does.
     - An import counts as a change like any other: new save time, and saved to Drive if connected.
     - If the browser only has the empty list that new users start with, the imported lists take its place. Afterwards, show the first imported list and a short message.

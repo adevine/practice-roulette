@@ -408,7 +408,7 @@
         /* ── Buttons below the table, the picked song and the timer ──────── */
         .actions {
             display: flex;
-            justify-content: space-between; /* the practice buttons on the left, the export button on the right */
+            justify-content: space-between; /* the practice buttons on the left, export and import on the right */
             align-items: center;
             margin-top: 10px;
             border-top: 1px solid #ddd;
@@ -420,7 +420,9 @@
             gap: 10px;
             flex-grow: 1;
         }
-        #exportBtn {
+        .actions-right {
+            display: flex;
+            gap: 10px;
             margin-left: 10px; /* keeps a gap from the practice buttons when the row is narrow */
         }
         .actions button {
@@ -488,6 +490,14 @@
 
         /* ── Phones ──────────────────────────────────────────────────────── */
         @media (max-width: 500px) {
+            .actions {
+                flex-direction: column; /* export and import go below the practice buttons */
+                gap: 10px;
+            }
+            .actions-right {
+                margin-left: 0;
+            }
+
             /* on phones, tighten up the song table to leave more room for song names: keep the priority box narrow
                (it only holds 1-100), and use less padding around cells and the buttons at the end of each row */
             .priority {
@@ -578,7 +588,12 @@
                 <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
                 <button onclick="startPracticeTimer();">Start a practice timer</button>
             </div>
-            <button id="exportBtn" onclick="exportAllLists();" title="Download all song lists as a CSV file, e.g. for a spreadsheet program">Export</button>
+            <div class="actions-right">
+                <button id="exportBtn" onclick="exportAllLists();" title="Download all song lists as a CSV file, e.g. for a spreadsheet program">Export</button>
+                <!-- the file picker itself is hidden, and opened by the button -->
+                <input type="file" id="importPicker" accept=".csv,text/csv" hidden onchange="importPickedFile()">
+                <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV file">Import</button>
+            </div>
         </div>
         <p id="result"></p>
         <div id="pickedAttachments">
@@ -1286,6 +1301,11 @@
             return url && url.hostname.includes(".") ? url : null;
         }
 
+        // Returns a new link attachment for a URL object. Without a name, it gets the site's name, e.g. "youtube.com".
+        function createLinkAttachment(name, url) {
+            return { id: crypto.randomUUID(), type: "link", name: name || url.hostname.replace(/^www\./, ""), url: url.href };
+        }
+
         // Called when the "Add link" form in the attachments panel is submitted
         function addLink(event) {
             event.preventDefault(); // stops the browser from reloading the page, which is what forms do by default
@@ -1295,9 +1315,7 @@
                 return;
             }
 
-            // without a name, use the site's name, e.g. "youtube.com"
-            const name = document.getElementById("linkName").value.trim() || url.hostname.replace(/^www\./, "");
-            attachmentsRow.song.attachments.push({ id: crypto.randomUUID(), type: "link", name, url: url.href });
+            attachmentsRow.song.attachments.push(createLinkAttachment(document.getElementById("linkName").value.trim(), url));
             saveAttachments(attachmentsRow);
             document.getElementById("addLinkForm").reset();
         }
@@ -1485,11 +1503,16 @@
             return fileUrls.get(attachment.id);
         }
 
+        // Returns the { mimeType, contents } of an attached file, which is downloaded from Google Drive if it isn't stored in
+        // this browser, or null if it isn't available
+        async function getStoredFile(attachment) {
+            return await useFileStore("readonly", store => store.get(attachment.id)) ?? await downloadFileFromDrive(attachment);
+        }
+
         // Does the actual work for getFileUrl
         async function loadFileUrl(attachment) {
             try {
-                const storedFile = await useFileStore("readonly", store => store.get(attachment.id))
-                    ?? await downloadFileFromDrive(attachment);
+                const storedFile = await getStoredFile(attachment);
                 if (storedFile) {
                     return createFileUrl(storedFile.contents, storedFile.mimeType);
                 }
@@ -1707,6 +1730,307 @@
             link.click();
             // the browser may still be reading the file after click() returns, so only clean up a minute later
             setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        }
+
+        // ── Import ───────────────────────────────────────────────────────────
+        // The "Import" button reads a CSV file made by "Export", possibly changed in a spreadsheet program. Its song lists
+        // are added, or replace the lists with the same name. The steps are:
+        //   1. readCsvRows turns the file into rows of cells
+        //   2. readSongListsFromRows turns those into song lists, and checks that everything is valid
+        //   3. planImport works out what changes, and which attached files to keep, without changing anything yet
+        //   4. importSongLists asks for confirmation if needed, and makes the changes
+
+        // An error with a message for the user, saying why a file can't be imported
+        class ImportError extends Error {}
+
+        // Called when a file has been chosen with the "Import" button
+        async function importPickedFile() {
+            const picker = document.getElementById("importPicker");
+            const [file] = picker.files;
+            picker.value = ""; // so that choosing the same file again later still counts as a change
+
+            const button = document.getElementById("importBtn");
+            button.disabled = true;
+            try {
+                const rows = readCsvRows(await file.arrayBuffer());
+                await importSongLists(readSongListsFromRows(rows));
+            } catch (e) {
+                console.warn("Import failed:", e);
+                const reason = e instanceof ImportError ? e.message : "Something went wrong while reading or storing it.";
+                alert(`"${file.name}" was not imported. ${reason}`);
+            }
+            button.disabled = false;
+        }
+
+        // Returns the rows of a CSV file, each an array with the text of its cells
+        function readCsvRows(contents) {
+            let text;
+            try {
+                text = new TextDecoder("utf-8", { fatal: true }).decode(contents);
+            } catch (e) {
+                // some spreadsheet programs still save CSV files in this older form
+                text = new TextDecoder("windows-1252").decode(contents);
+            }
+
+            // depending on the country, spreadsheet programs put commas, semicolons or tabs between the cells
+            const firstLine = text.split(/[\r\n]/, 1)[0];
+            const countInFirstLine = separator => firstLine.split(separator).length;
+            const separator = [",", ";", "\t"].sort((a, b) => countInFirstLine(b) - countInFirstLine(a))[0];
+
+            const rows = [];
+            let row = [];
+            let cell = "";
+            let isInQuotes = false;
+            for (let i = 0; i < text.length; i++) {
+                const char = text[i];
+                if (isInQuotes) {
+                    if (char !== '"') {
+                        cell += char;
+                    } else if (text[i + 1] === '"') {
+                        cell += '"'; // two quotes stand for a single one that's part of the text
+                        i++;
+                    } else {
+                        isInQuotes = false;
+                    }
+                } else if (char === '"' && cell === "") {
+                    isInQuotes = true;
+                } else if (char === separator) {
+                    row.push(cell);
+                    cell = "";
+                } else if (char === "\r" || char === "\n") {
+                    if (char === "\r" && text[i + 1] === "\n") {
+                        i++; // these two together are a single line ending
+                    }
+                    rows.push([...row, cell]);
+                    row = [];
+                    cell = "";
+                } else {
+                    cell += char;
+                }
+            }
+            if (isInQuotes) {
+                throw new ImportError("It seems to be incomplete, as a quotation mark is never closed.");
+            }
+            rows.push([...row, cell]); // the last line may have no line ending
+            return rows;
+        }
+
+        // Turns the rows of a CSV file into song lists: [{ name, songs: [{ name, priority, attachments }] }]. Attachments are
+        // either complete link attachments, or { name, path } for files. If the file has no Priority or Attachments column,
+        // those are left undefined. Throws an ImportError if anything is wrong.
+        function readSongListsFromRows(rows) {
+            const columnNames = rows[0].map(cell => cell.trim().toLowerCase());
+            const [listColumn, songColumn, priorityColumn, attachmentsColumn] =
+                CSV_COLUMNS.map(name => columnNames.indexOf(name.toLowerCase()));
+            if (listColumn === -1 || songColumn === -1) {
+                throw new ImportError('It is not a CSV file with song lists. The first row needs to have columns named "List" and "Song".');
+            }
+
+            const lists = new Map(); // by name in lower case, as list names that only differ in case count as the same
+            rows.forEach((row, index) => {
+                // export puts a ' in front of text that looks like a formula, see createCsvCell
+                const [listName, name, priorityText, attachmentsText] = [listColumn, songColumn, priorityColumn, attachmentsColumn]
+                    .map(column => (row[column] ?? "").trim().replace(/^'(?='*[=+\-@])/, ""));
+                const isHeaderOrBlank = index === 0 || row.every(cell => cell.trim() === "");
+                if (isHeaderOrBlank) {
+                    return;
+                }
+
+                const fail = problem => {
+                    throw new ImportError(`There is a problem in row ${index + 1}: ${problem}`);
+                };
+                if (!listName) {
+                    fail("it has no list name.");
+                }
+                if (!lists.has(listName.toLowerCase())) {
+                    lists.set(listName.toLowerCase(), { name: listName, songs: [] });
+                }
+                if (!name) {
+                    if (attachmentsText) {
+                        fail("it has attachments, but no song name.");
+                    }
+                    return; // a row with only a list name is for a list without songs
+                }
+
+                lists.get(listName.toLowerCase()).songs.push({
+                    name,
+                    priority: priorityColumn === -1 ? undefined : readCsvPriority(priorityText, fail),
+                    attachments: attachmentsColumn === -1 ? undefined : readCsvAttachments(attachmentsText, fail)
+                });
+            });
+            if (lists.size === 0) {
+                throw new ImportError("There are no song lists in it.");
+            }
+            return [...lists.values()];
+        }
+
+        // Returns the priority in a CSV cell as a whole number from 0 to 100. Calls fail with a message if it's not a number.
+        function readCsvPriority(text, fail) {
+            if (text === "") {
+                return 1;
+            }
+            if (!/^-?\d+([.,]\d+)?$/.test(text)) {
+                fail(`the priority "${text}" is not a number.`);
+            }
+            return Math.min(Math.max(Math.round(Number(text.replace(",", "."))), 0), 100);
+        }
+
+        // Returns the attachments in a CSV cell, which has one per line, see createSongListsCsv. Calls fail with a message if
+        // any of them can't be read.
+        function readCsvAttachments(text, fail) {
+            const lines = text.split(/[\r\n]+/).map(line => line.trim()).filter(line => line !== "");
+            return lines.map(line => {
+                // names can contain " | " too, but addresses and paths can't. Without one, it's an address without a name.
+                const position = line.lastIndexOf(" | ");
+                const name = position === -1 ? "" : line.slice(0, position).trim();
+                const address = position === -1 ? line : line.slice(position + 3).trim();
+                if (address.toLowerCase().startsWith("files/")) {
+                    return { name, path: address };
+                }
+                const url = parseTypedWebAddress(address);
+                if (!url) {
+                    fail(`"${address}" is not a web address.`);
+                }
+                return createLinkAttachment(name, url);
+            });
+        }
+
+        // Returns a file path in a form that can be compared, as computers differ in how they treat upper case and accents
+        function getPathKey(path) {
+            return path.normalize().toLowerCase();
+        }
+
+        // Works out what importing the given lists (from readSongListsFromRows) would do, without changing anything.
+        // Returns {
+        //     lists:         the imported lists, in their final form
+        //     allLists:      all lists in the app after the import, including those
+        //     copies:        attached files that will be used twice, so need copying, each { from, to } (both attachments)
+        //     deletedFiles:  attachments whose files are no longer used
+        //     missingFiles:  names of files that are mentioned, but not available
+        //     replacements:  a description of each list that will be replaced, e.g. '"Jazz", deleting 2 songs and 1 file'
+        // }
+        function planImport(importedLists) {
+            const filePaths = getExportFilePaths();
+            const oldFiles = getAllFileAttachments();
+            const oldFilesByPath = new Map(oldFiles.map(file => [getPathKey(filePaths.get(file.id)), file]));
+            const isSameName = (a, b) => a.name.toLowerCase() === b.name.toLowerCase();
+
+            const isNewUser = !hasLocalData() && songLists[0].name === DEFAULT_SONG_LIST_NAME;
+            const untouchedLists = isNewUser ? [] : songLists.filter(list => !importedLists.some(imported => isSameName(imported, list)));
+
+            const getFileIds = lists => lists.flatMap(list => list.songs).flatMap(song => song.attachments)
+                .filter(({ type }) => type !== "link").map(({ id }) => id);
+            const usedFileIds = new Set(getFileIds(untouchedLists));
+            const copies = [];
+            const missingFiles = [];
+
+            // Returns the final attachment for an imported { name, path }, using a file that's already in the app
+            const findFile = ({ name, path }, song, oldSong) => {
+                const mimeType = FILE_TYPES[path.split(".").pop().toLowerCase()]?.mimeType;
+                const unusedFiles = (oldSong?.attachments ?? []).filter(({ type, id }) => type !== "link" && !usedFileIds.has(id));
+                // First look in the same song. Otherwise look everywhere, as the song may have been renamed or moved.
+                const oldFile = unusedFiles.find(file => getPathKey(filePaths.get(file.id)) === getPathKey(path))
+                    ?? unusedFiles.find(file => file.name === name && file.mimeType === mimeType)
+                    ?? oldFilesByPath.get(getPathKey(path));
+                if (!oldFile) {
+                    missingFiles.push(`${song.name} - ${name || path}`);
+                    return null;
+                }
+                const file = { ...oldFile, name: name || oldFile.name };
+                if (usedFileIds.has(file.id)) {
+                    // Another song uses this file too. Each needs its own copy, as deleting one also deletes its file.
+                    file.id = crypto.randomUUID();
+                    copies.push({ from: oldFile, to: file });
+                }
+                usedFileIds.add(file.id);
+                return file;
+            };
+
+            const deletedSongCounts = new Map(); // by old list
+            const lists = importedLists.map(importedList => {
+                const oldList = songLists.find(list => isSameName(list, importedList));
+                const remainingOldSongs = [...oldList?.songs ?? []];
+                const songs = importedList.songs.map(song => {
+                    // songs with the same name keep their id
+                    const oldIndex = remainingOldSongs.findIndex(oldSong => isSameName(oldSong, song));
+                    const [oldSong] = oldIndex === -1 ? [] : remainingOldSongs.splice(oldIndex, 1);
+                    const attachments = song.attachments
+                        ? song.attachments.map(attachment => attachment.path ? findFile(attachment, song, oldSong) : attachment)
+                        : oldSong?.attachments ?? [];
+                    return {
+                        id: oldSong?.id ?? crypto.randomUUID(),
+                        name: song.name,
+                        priority: song.priority ?? oldSong?.priority ?? 1,
+                        attachments: attachments.filter(attachment => attachment !== null)
+                    };
+                });
+                deletedSongCounts.set(oldList, remainingOldSongs.length);
+                return { id: oldList?.id ?? crypto.randomUUID(), name: importedList.name, songs };
+            });
+
+            // replaced lists stay in the same place, and new ones go at the end
+            const oldLists = isNewUser ? [] : songLists;
+            const allLists = oldLists.map(oldList => lists.find(list => list.id === oldList.id) ?? oldList);
+            allLists.push(...lists.filter(list => !allLists.includes(list)));
+
+            const remainingFileIds = new Set(getFileIds(allLists));
+            const deletedFiles = oldFiles.filter(({ id }) => !remainingFileIds.has(id));
+            const replacements = oldLists.filter(oldList => !allLists.includes(oldList)).map(oldList => {
+                const deletedFileCount = getFileIds([oldList]).filter(id => !remainingFileIds.has(id)).length;
+                const deletions = [[deletedSongCounts.get(oldList), "song"], [deletedFileCount, "file"]]
+                    .filter(([count]) => count > 0).map(([count, noun]) => countText(count, noun));
+                return `"${oldList.name}"${deletions.length > 0 ? `, deleting ${deletions.join(" and ")}` : ""}`;
+            });
+            return { lists, allLists, copies, deletedFiles, missingFiles, replacements };
+        }
+
+        // Adds the given lists (from readSongListsFromRows) to the app, replacing any with the same name after asking for
+        // confirmation. Either everything is imported, or nothing changes and an ImportError is thrown.
+        async function importSongLists(importedLists) {
+            // so that the very latest edits are taken into account
+            savePendingEdits();
+            const listsBefore = JSON.stringify(songLists);
+            const { lists, allLists, copies, deletedFiles, missingFiles, replacements } = planImport(importedLists);
+
+            if (replacements.length > 0) {
+                const addedCount = lists.length - replacements.length;
+                const addedText = addedCount > 0 ? `add ${countText(addedCount, "song list")}, and ` : "";
+                const question = `This will ${addedText}replace ${countText(replacements.length, "song list")}:\n\n` +
+                    `${replacements.join("\n")}\n\nThis cannot be undone. Continue?`;
+                if (!confirm(question)) {
+                    return;
+                }
+            }
+
+            // store everything before changing any list, so that a problem here changes nothing
+            try {
+                for (const { from, to } of copies) {
+                    const storedFile = await getStoredFile(from);
+                    if (!storedFile) {
+                        throw new ImportError(`The attached file "${from.name}" is needed, but not available in this browser.`);
+                    }
+                    await useFileStore("readwrite", store => store.put(storedFile, to.id));
+                }
+                if (JSON.stringify(songLists) !== listsBefore || pendingSaveTimeoutId !== null) {
+                    // e.g. because a Google Drive sync finished
+                    throw new ImportError("Your song lists changed in the meantime. Please try again.");
+                }
+            } catch (e) {
+                deleteAttachedFiles(copies.map(({ to }) => to));
+                throw e;
+            }
+
+            songLists = allLists;
+            persistSongLists();
+            switchToList(lists[0].id);
+            deleteAttachedFiles(deletedFiles);
+            syncFilesWithDrive(); // uploads any copied files
+
+            showToast(`Imported ${countText(lists.length, "song list")}`);
+            if (missingFiles.length > 0) {
+                alert("The song lists were imported, but without these attached files, as they are not in this browser:\n\n" +
+                    missingFiles.join("\n"));
+            }
         }
 
         // ── Google Drive: connection (GIS Implicit Flow) ─────────────────────

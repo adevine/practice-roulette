@@ -111,6 +111,22 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
         socket.send(JSON.stringify({ id: lastCommandId, method, params }));
     });
 
+    // Chooses files in a file picker, given their full paths
+    const chooseFiles = async (selector, filePaths) => {
+        const { root } = await send("DOM.getDocument");
+        const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector });
+        await send("DOM.setFileInputFiles", { nodeId, files: filePaths });
+    };
+
+    // Creates a folder that is deleted when the test ends
+    const createTemporaryFolder = () => {
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), "practice-roulette-test-"));
+        test.after(() => fs.rmSync(folder, { recursive: true }));
+        return folder;
+    };
+    const downloadFolder = createTemporaryFolder();
+    const importFolder = createTemporaryFolder();
+
     const page = {
         drive: null,
         dialogs: [],         // the text of every alert, confirm and prompt shown so far
@@ -196,12 +212,18 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
         // Chooses files in the attachments panel, and waits until they have been added or refused. They are the names of
         // files in the sample-files folder, or full paths.
         async addFiles(...fileNames) {
-            const { root } = await send("DOM.getDocument");
-            const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "#filePicker" });
-            const files = fileNames.map(fileName => path.resolve(SAMPLE_FILES_FOLDER, fileName));
-            await send("DOM.setFileInputFiles", { nodeId, files });
+            await chooseFiles("#filePicker", fileNames.map(fileName => path.resolve(SAMPLE_FILES_FOLDER, fileName)));
             await page.waitFor(() => document.getElementById("filePicker").files.length === 0
                 && !document.getElementById("addFileBtn").disabled);
+        },
+
+        // Imports a file with the given contents (text or a Buffer), and waits until that's finished
+        async importFile(fileName, contents) {
+            const filePath = path.join(importFolder, fileName);
+            fs.writeFileSync(filePath, contents);
+            await chooseFiles("#importPicker", [filePath]);
+            await page.waitFor(() => document.getElementById("importPicker").files.length === 0
+                && !document.getElementById("importBtn").disabled);
         },
 
         openAttachments: (rowIndex = 0) => page.click(".attachments-btn", rowIndex),
@@ -287,8 +309,6 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     await send("Page.enable");
     await send("Runtime.enable");
     await page.setSize(900, 900);
-    const downloadFolder = fs.mkdtempSync(path.join(os.tmpdir(), "practice-roulette-test-"));
-    test.after(() => fs.rmSync(downloadFolder, { recursive: true }));
     await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadFolder });
 
     if (hasDrive) {
