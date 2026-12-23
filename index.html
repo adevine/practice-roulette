@@ -4,8 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Practice Roulette</title>
-    <link rel="shortcut icon" type="image/png" href="images/favicon-512.png">
-    <script src="https://accounts.google.com/gsi/client" defer onload="initGoogleDrive()"></script>
+    <link rel="icon" type="image/png" href="images/icon-192.png">
+    <!-- installing as an app: the manifest describes the app, and service-worker.js (registered in window.onload) lets it
+         work offline. iPhones and iPads use the apple- icon and title instead of the manifest's. -->
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="theme-color" content="#4caf50">
+    <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-title" content="Practice Roulette">
+    <script src="https://accounts.google.com/gsi/client" defer onload="initGoogleDrive()" onerror="retryGoogleScriptWhenOnline()"></script>
     <style>
         /* ── Colors used throughout the page ─────────────────────────────── */
         :root {
@@ -633,7 +639,9 @@
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
             Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.<br/>
             Use <svg class="paperclip-icon" role="img" aria-label="the paperclip"><use href="#paperclip"></use></svg> to attach links, sheet music or audio files to a song.<br/>
-            Use the ⋯ menu to add, rename or delete song lists, and to export or import them.
+            Use the ⋯ menu to add, rename or delete song lists, and to export or import them.<br/>
+            To install Practice Roulette as an app, use your browser's menu, or in Safari its Share button.<br/>
+            On iPhones and iPads, and with Safari on a Mac, the app starts with an empty song list. To bring your songs over, sync both to Google Drive, or export your lists here and import them in the app.
         </p>
 
         <!-- song list selector: chooses which list is shown in the table below, with a menu to manage the lists -->
@@ -825,6 +833,11 @@
             // if still connected to Google Drive from an earlier visit, finish any uploads that were interrupted by closing
             // the page. Google's script has already loaded here, as window.onload waits for all scripts.
             syncFilesWithDrive();
+
+            // lets the page be installed as an app and work offline (browsers without service workers just use the page
+            // as normal)
+            navigator.serviceWorker?.register("service-worker.js")
+                .catch(e => console.warn("Failed to register the service worker:", e));
         };
 
         // Only the song name and priority text boxes trigger the delayed save. The move dropdown in each row also fires
@@ -2578,6 +2591,25 @@
             });
 
             updateGDriveButtonBasedOnConnectionState();
+        }
+
+        // Called if Google's script can't be loaded, usually because the app was opened offline. Loads it once the device is
+        // back online, as an installed app may stay open for days, and on phones has no button to reload it.
+        function retryGoogleScriptWhenOnline() {
+            window.addEventListener('online', () => {
+                const script = document.createElement('script');
+                script.src = 'https://accounts.google.com/gsi/client';
+                script.onload = async () => {
+                    initGoogleDrive();
+                    if (getGDriveConnectionState() === GDRIVE_CONNECTION_STATE_CONNECTED) {
+                        // save any changes made while offline
+                        await syncWithDriveAndRefreshUI();
+                        syncFilesWithDrive();
+                    }
+                };
+                script.onerror = retryGoogleScriptWhenOnline;
+                document.head.append(script);
+            }, { once: true });
         }
 
         // Called by Google with a new access token (or an error), after connecting or reconnecting to Google Drive

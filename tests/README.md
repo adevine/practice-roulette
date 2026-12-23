@@ -40,6 +40,7 @@ If Chrome isn't found, set the `CHROME_PATH` environment variable to where it is
 | practice.test.mjs | Picking songs, the practice timer, and the picked song's attachments |
 | drive-sync.test.mjs | Syncing song lists and files with Google Drive |
 | drive-problems.test.mjs | Deleting files from Google Drive, and when something goes wrong |
+| app.test.mjs | Installing the page as an app, and using it offline |
 | safari.test.mjs | The parts most likely to differ in Safari. Needs a Mac with Apple's command line tools, and is skipped otherwise |
 
 The other files are shared code (helpers.mjs), a stand-in for Google Drive (fake-drive.mjs), a small program that opens the page in Safari's engine (safari-page.swift), and the files that the tests attach to songs (sample-files). All sample files were made for these tests, and some are broken or disguised on purpose. zipped-by-mac.zip is an export that was unzipped on a Mac and compressed again.

@@ -6,7 +6,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 
 - Project is hosted at git@github.com:adevine/practice-roulette.git
 - Project is deployed through Github Pages. Every commit and push to main results in a new deployment. A sister repo, adevine.github.io, is the root project for the Github Pages account. Note that project uses a CNAME of www.alexdevine.com, so when this repo is deployed it becomes accessible at https://www.alexdevine.com/practice-roulette.
-- Since it's deployed through Github Pages, it only contains static page content, currently (2027-12-06) everything is in a single static page, index.html. index.html should contain simple, easy-to-read HTML, basic Javascript and CSS.
+- Since it's deployed through Github Pages, it only contains static page content, currently (2027-12-06) everything is in a single static page, index.html (plus manifest.webmanifest and service-worker.js since 2026-12-23, which make it installable as an app). index.html should contain simple, easy-to-read HTML, basic Javascript and CSS.
 - When a user creates the list of their songs, by default the song list data is just saved in the browser's localStorage. However, there is also an integration (already set up) with Google Drive, whereby a user can persist their song data to their GDrive account. Only the client-side library https://accounts.google.com/gsi/client is used here, which allows everything to remain only static content in this repo. We use a very narrow scope for GDrive access, https://www.googleapis.com/auth/drive.appdata. The app thus allows syncing between song data stored locally in localStorage with the GDrive data.
 
 ## Principles
@@ -24,6 +24,21 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 ## Status
 
 Track current updates and next steps here in this section.
+
+### Done, but still to be tested on an iPhone: installable app (PWA) that works offline (2026-12-23)
+
+Set up like violin-tuner and call-and-response:
+
+- manifest.webmanifest: the name and the short name are both "Practice Roulette" (also the `apple-mobile-web-app-title` in index.html, for iPhones). Phones may cut it off under the icon, but just "Roulette" sounds like a casino, while the app is about practicing.
+- service-worker.js, registered in `window.onload`: network first, so new pushes reach people straight away, with no version numbers to update. Saved copies are only used offline. **Any new file the page needs must be added to `FILES` in service-worker.js**, or it won't work offline (tests/app.test.mjs checks this for files mentioned in the HTML and the manifest). Its cache is named `practiceRoulette`, as caches are shared with the sister apps.
+- Icon: images/icon.svg is the source, a roulette wheel with the ball in the green pocket and two notes in the middle, in the style of the sister apps' icons. It replaced the violin on an hourglass (favicon-512.png). The PNGs (icon-512.png, icon-192.png, also used for the browser tab, and the 180 pixel apple-touch-icon.png for iPhones and iPads) were rendered from it with macOS Quick Look (`qlmanage -t -s <size>`). Re-render them if the SVG changes.
+- If the app is opened offline, Google's sign-in script can't be loaded. It's loaded once the device is back online (`retryGoogleScriptWhenOnline`), and changes made in the meantime are then saved to Drive, if the connection hasn't expired.
+
+To test by hand in the app installed on an iPhone, as others have reported problems with these in installed iPhone apps: connecting to Google Drive (it opens a popup), opening a PDF and getting back to the app, and exporting. Also the practice timer's bell, and opening the app in airplane mode.
+
+Known limitations:
+
+- On iPhones and iPads, and with Safari's "Add to Dock" on a Mac, the installed app has its own storage, separate from Safari. So it starts with an empty list, and song lists have to be brought over with Google Drive, or with Export and Import. The `?` instructions explain this. In Chrome, the app and the browser share the same data.
 
 ### Done: new export and import (planned 2026-12-22, finished 2026-12-23)
 

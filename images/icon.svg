@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+    <!-- the app icon: a roulette wheel with the ball in the green pocket, and two notes in the middle, for a song picked
+         at random. Everything is kept within the central circle of radius 205 (80% of the width), as some systems crop
+         icons to a circle or rounded shape. -->
+
+    <!-- background: cream, slightly lighter in the middle, and navy line art, matching the Violin Tuner and Call and
+         Response icons -->
+    <defs>
+        <radialGradient id="background" cx="50%" cy="50%" r="70%">
+            <stop offset="0" stop-color="#e2dac8"/>
+            <stop offset="1" stop-color="#cbc5b5"/>
+        </radialGradient>
+        <!-- one of the wheel's 16 pockets, at the top, and the line on its right side. The others are turned copies. -->
+        <path id="pocket" d="M 219.32 71.61 A 188 188 0 0 1 292.68 71.61 L 279.02 140.27 A 118 118 0 0 0 232.98 140.27 Z"/>
+        <path id="line" d="M 279.02 140.27 L 292.68 71.61"/>
+    </defs>
+    <rect width="512" height="512" fill="url(#background)"/>
+
+    <!-- the pockets: one green, and the others navy and red in turn -->
+    <use href="#pocket" fill="#4caf50"/>
+    <g fill="#061127">
+        <use href="#pocket" transform="rotate(22.5 256 256)"/>
+        <use href="#pocket" transform="rotate(67.5 256 256)"/>
+        <use href="#pocket" transform="rotate(112.5 256 256)"/>
+        <use href="#pocket" transform="rotate(157.5 256 256)"/>
+        <use href="#pocket" transform="rotate(202.5 256 256)"/>
+        <use href="#pocket" transform="rotate(247.5 256 256)"/>
+        <use href="#pocket" transform="rotate(292.5 256 256)"/>
+        <use href="#pocket" transform="rotate(337.5 256 256)"/>
+    </g>
+    <g fill="#e74c3c">
+        <use href="#pocket" transform="rotate(45 256 256)"/>
+        <use href="#pocket" transform="rotate(90 256 256)"/>
+        <use href="#pocket" transform="rotate(135 256 256)"/>
+        <use href="#pocket" transform="rotate(180 256 256)"/>
+        <use href="#pocket" transform="rotate(225 256 256)"/>
+        <use href="#pocket" transform="rotate(270 256 256)"/>
+        <use href="#pocket" transform="rotate(315 256 256)"/>
+    </g>
+    <g stroke="#f4f0e6" stroke-width="5">
+        <use href="#line" transform="rotate(0 256 256)"/>
+        <use href="#line" transform="rotate(22.5 256 256)"/>
+        <use href="#line" transform="rotate(45 256 256)"/>
+        <use href="#line" transform="rotate(67.5 256 256)"/>
+        <use href="#line" transform="rotate(90 256 256)"/>
+        <use href="#line" transform="rotate(112.5 256 256)"/>
+        <use href="#line" transform="rotate(135 256 256)"/>
+        <use href="#line" transform="rotate(157.5 256 256)"/>
+        <use href="#line" transform="rotate(180 256 256)"/>
+        <use href="#line" transform="rotate(202.5 256 256)"/>
+        <use href="#line" transform="rotate(225 256 256)"/>
+        <use href="#line" transform="rotate(247.5 256 256)"/>
+        <use href="#line" transform="rotate(270 256 256)"/>
+        <use href="#line" transform="rotate(292.5 256 256)"/>
+        <use href="#line" transform="rotate(315 256 256)"/>
+        <use href="#line" transform="rotate(337.5 256 256)"/>
+    </g>
+
+    <!-- the wheel's outer edge and its middle -->
+    <circle cx="256" cy="256" r="192" fill="none" stroke="#061127" stroke-width="16"/>
+    <circle cx="256" cy="256" r="118" fill="#f4f0e6" stroke="#061127" stroke-width="9"/>
+
+    <!-- the ball -->
+    <circle cx="256" cy="104" r="18" fill="#f4f0e6" stroke="#061127" stroke-width="7"/>
+
+    <!-- two eighth notes, beamed together -->
+    <g fill="#061127" transform="translate(245.5 264) scale(1.25)">
+        <ellipse cx="-32" cy="38" rx="19" ry="14" transform="rotate(-20 -32 38)"/>
+        <ellipse cx="36" cy="24" rx="19" ry="14" transform="rotate(-20 36 24)"/>
+        <rect x="-22" y="-38" width="8" height="74"/>
+        <rect x="46" y="-52" width="8" height="74"/>
+        <polygon points="-22,-40 54,-56 54,-34 -22,-18"/>
+    </g>
+</svg>

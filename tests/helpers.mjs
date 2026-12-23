@@ -20,7 +20,13 @@ const CHROME_PATHS = [
     "/usr/bin/chromium"
 ];
 
-const CONTENT_TYPES = { ".html": "text/html", ".png": "image/png", ".wav": "audio/wav" };
+const CONTENT_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".png": "image/png",
+    ".wav": "audio/wav",
+    ".webmanifest": "application/manifest+json"
+};
 
 export const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -180,6 +186,12 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             }, savedData);
             await page.goTo(urlPath);
         },
+
+        // Stops the web server, so that the page can't reach its files any more, as if offline
+        goOffline: () => webServer.stop(),
+
+        // What Chrome thinks is missing before the page can be installed as an app
+        installProblems: async () => (await send("Page.getInstallabilityErrors")).installabilityErrors,
 
         // Clicks the middle of an element. If several match the selector, the index says which one, starting at 0.
         async click(selector, index = 0) {
