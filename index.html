@@ -411,6 +411,15 @@
             text-align: center;
             color: #333;
         }
+        /* the attachments of the picked song. The text size of the message above is only for the message. */
+        #pickedAttachments {
+            max-width: 400px;
+            margin: 0 auto;
+            text-align: center;
+        }
+        #pickedAttachments .attachment-name {
+            margin-bottom: 10px;
+        }
         #timer-controls {
             text-align: center;
             margin-top: 10px;
@@ -542,6 +551,9 @@
             <button id="exportBtn" onclick="exportAllLists();">Export all lists</button>
         </div>
         <p id="result"></p>
+        <div id="pickedAttachments">
+            <!-- The picked song's attachments will be added dynamically here -->
+        </div>
         <div id="timer-controls"></div>
     </div>
 
@@ -639,7 +651,7 @@
         const fileUrls = new Map(); // temporary "blob:" addresses for attached files opened so far, by attachment id
 
         // Picking songs and the practice timer
-        let pickedSong = "";                  // name of the song most recently picked to practice
+        let pickedSong = null;                // the song most recently picked to practice, or null if there is none
         let practiceTimerIntervalId = null;   // id of the practice timer's once-a-second interval while it's running
         let practiceEndTime = null;           // when the current practice period ends, in milliseconds since 1970
 
@@ -953,6 +965,11 @@
             }
             row.remove();
             saveSongTable();
+            if (pickedSong?.id === row.song.id) {
+                // the song's name can stay on the screen, but its attachments can't be opened any more
+                pickedSong.attachments = [];
+                renderPickedAttachments();
+            }
             deleteStoredFiles(row.song.attachments);
         }
 
@@ -1234,13 +1251,17 @@
             deleteStoredFiles([attachment]);
         }
 
-        // Saves after any change to the attachments of a row's song, and redraws them if its panel is open
+        // Saves after any change to the attachments of a row's song, and redraws them wherever they are shown
         function saveAttachments(row) {
             // attachments are part of their song, so saving the table saves them too
             saveSongTable();
             updateAttachmentsButton(row);
             if (attachmentsRow === row) {
                 renderAttachments();
+            }
+            if (pickedSong?.id === row.song.id) {
+                pickedSong.attachments = row.song.attachments;
+                renderPickedAttachments();
             }
         }
 
@@ -1419,32 +1440,44 @@
 
         // ── Picking songs and the practice timer ─────────────────────────────
 
-        // Randomly picks a song to practice from the song table and shows it, where songs with a higher priority are
-        // more likely to be picked. Uses what's in the table right now, including edits that aren't saved yet.
+        // Randomly picks a song to practice from the song table and shows it with its attachments, where songs with a
+        // higher priority are more likely to be picked. Uses what's in the table right now, including edits that aren't
+        // saved yet.
         function pickSong() {
-            const rows = document.querySelectorAll("#songTable tbody tr");
-            const songs = [];
-
-            rows.forEach(row => {
-                const { name, priority } = getSongFromRow(row);
-                if (name && priority > 0) {
-                    songs.push({ name, weight: priority });
-                }
-            });
+            const rows = [...document.querySelectorAll("#songTable tbody tr")];
+            const songs = rows.map(getSongFromRow).filter(song => song.name && song.priority > 0);
+            const previousSong = pickedSong;
 
             if (songs.length === 0) {
+                pickedSong = null;
                 document.getElementById("result").textContent = "No songs to choose from!";
-                return;
+            } else {
+                pickedSong = weightedRandomChoice(songs);
+                document.getElementById("result").textContent = `You should practice "${pickedSong.name}"`;
             }
 
-            pickedSong = weightedRandomChoice(songs);
-            document.getElementById("result").textContent = `You should practice "${pickedSong}"`;
+            // if the timer picks the same song again, leave its attachments alone, so that audio keeps playing
+            if (pickedSong?.id !== previousSong?.id) {
+                renderPickedAttachments();
+            }
         }
 
-        // Given items like { name, weight }, returns one item's name at random, where an item with weight 3 is three
-        // times as likely to be returned as an item with weight 1
-        function weightedRandomChoice(items) {
-            const weightedList = items.flatMap(item => Array(item.weight).fill(item.name));
+        // Shows the attachments of the picked song below its name, replacing any shown before (which also stops any of
+        // their audio that's playing)
+        function renderPickedAttachments() {
+            const items = (pickedSong?.attachments ?? []).map(attachment => {
+                const item = document.createElement("div");
+                item.className = "attachment-name";
+                item.append(createAttachmentElement(attachment));
+                return item;
+            });
+            document.getElementById("pickedAttachments").replaceChildren(...items);
+        }
+
+        // Returns one of the songs at random, where a song with priority 3 is three times as likely to be returned as a
+        // song with priority 1
+        function weightedRandomChoice(songs) {
+            const weightedList = songs.flatMap(song => Array(song.priority).fill(song));
             return weightedList[getRandomInt(weightedList.length)];
         }
 
@@ -1487,21 +1520,24 @@
         // Shows the picked song and the time left, e.g. "for the next 4:05 minutes" or "for the next 30 seconds"
         function updateCountdown() {
             const remainingTime = practiceEndTime - new Date().getTime();
-            if (remainingTime > 0) {
+            // without a picked song, leave the message saying there are none to choose from
+            if (remainingTime > 0 && pickedSong) {
                 const minutes = Math.floor(remainingTime / 60000);
                 const seconds = Math.floor((remainingTime % 60000) / 1000);
                 const timeLeft = minutes > 0 ? `${minutes}:${String(seconds).padStart(2, "0")} minutes` : `${seconds} seconds`;
-                document.getElementById("result").textContent = `You should practice "${pickedSong}" for the next ${timeLeft}`;
+                document.getElementById("result").textContent = `You should practice "${pickedSong.name}" for the next ${timeLeft}`;
             }
         }
 
-        // Stops the practice timer if it's running, and clears the picked song
+        // Stops the practice timer if it's running, and clears the picked song and its attachments
         function stopPracticeTimer() {
             if (practiceTimerIntervalId) {
                 clearInterval(practiceTimerIntervalId);
             }
             practiceTimerIntervalId = null;
+            pickedSong = null;
             document.getElementById("result").textContent = "";
+            renderPickedAttachments();
             document.getElementById("timer-controls").innerHTML = "";
         }
 

@@ -68,14 +68,14 @@ Planned commits, each small and self-contained:
     - A row whose name is blank is currently dropped when saving. If its song has attachments, keep the last saved name instead.
     - Export only names and priorities, so links don't include attachments the other browser can't open.
 2. DONE (b5800eb): Links: the 📎 button and the attachments panel (a native `<dialog>`). Asks for confirmation before deleting a song that has attachments, and mentions attachments when deleting a list. The panel closes if the song table is redrawn, e.g. when a Drive sync replaces the lists. Attachments are always shown through `createAttachmentElement`, which checks the address with `parseWebAddress`.
-3. DONE (except the iPhone test below): Files, stored in this browser only. Several files can be added at once. When the lists came from another browser through Drive, files show "This file is not stored in this browser" until step 5.
+3. DONE (6c3ca68, except the iPhone test below): Files, stored in this browser only. Several files can be added at once. When the lists came from another browser through Drive, files show "This file is not stored in this browser" until step 5.
     - Ask the browser to keep our data (`navigator.storage.persist()`) when the first file is added. It may refuse.
     - Show a clear message if a file is too big, is not an allowed type, can't be played, or doesn't fit in the browser's storage.
     - Deleting an attachment, song or list also deletes its files.
     - Load files when the panel opens, so that opening one is a direct click on a real link. Safari may block a new tab opened after a wait.
     - STILL TO DO: test adding a photo on an iPhone, as its photos are often HEIC, which is not an allowed type.
     - Update privacy-practiceroulette.html in the adevine.github.io repo, which currently says only the practice list is stored. Cover files in the browser and in Drive.
-4. Show the picked song's attachments when practicing. Only redraw them when a song is picked, not on every tick of the countdown, or audio would stop. When the timer picks a new song, stop any audio playing.
+4. DONE: Show the picked song's attachments when practicing, in `#pickedAttachments`. They are only redrawn when a different song is picked or the picked song's attachments change, not on every tick of the countdown, or audio would stop. When the timer picks a different song, any audio playing stops. If it picks the same song again, the audio keeps playing.
 5. Sync files to Drive.
     - First test whether disconnecting (which revokes the app's access) makes Google delete the app data folder. If it does, change disconnecting so that it doesn't delete the user's files.
     - Upload after adding a file, and after each sync upload any files that are missing from Drive. Files over 5 MB need Drive's resumable upload.
