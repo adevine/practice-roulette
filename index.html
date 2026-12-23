@@ -11,6 +11,7 @@
         :root {
             --green: #4caf50;
             --green-hover: #45a049;
+            --green-text: #357a38; /* darker, to be easy to read on white */
             --blue: #3498db;
             --blue-hover: #2980b9;
             --red: #e74c3c;
@@ -147,6 +148,15 @@
         .delete-btn:hover {
             background-color: var(--red-hover);
         }
+        /* less important buttons, with only a line around them. The line and text have the same color. */
+        .outlined-btn {
+            padding: 9px 14px; /* 1px less than other buttons, to make room for the line */
+            border: 1px solid currentColor;
+            background-color: white;
+        }
+        .outlined-btn:hover {
+            background-color: #f1f1f1;
+        }
         /* any disabled button in the main card or attachments panel, e.g. while a file is being added */
         .container button:disabled,
         .container button:disabled:hover,
@@ -281,11 +291,7 @@
         }
         .add-song-btn {
             width: 100%;
-            padding: 10px;
-            background-color: var(--green);
-        }
-        .add-song-btn:hover {
-            background-color: var(--green-hover);
+            color: var(--green-text);
         }
         /* the cell holding the move and delete controls at the end of each song row */
         .row-actions {
@@ -297,6 +303,10 @@
             width: 40px;
             padding-left: 0;
             padding-right: 0;
+            color: var(--blue-hover);
+        }
+        .row-actions .delete-btn {
+            color: var(--red-hover);
         }
         /* the move control is a button face with a native select laid invisibly on top of it, so that clicking it
            opens the browser's own list picker (which works well on phones). The face is a real button so that it
@@ -307,11 +317,8 @@
             margin-right: 6px;
             border-radius: 5px;
         }
-        .move-btn {
-            background-color: var(--blue);
-        }
         .move-control:hover .move-btn {
-            background-color: var(--blue-hover);
+            background-color: #f1f1f1; /* the same as other outlined buttons, which the select on top would prevent */
         }
         .move-control:focus-within {
             outline: 2px solid var(--blue-hover);
@@ -343,22 +350,17 @@
         .attachments-btn {
             position: relative;
             margin-right: 6px;
-            background-color: var(--blue);
         }
-        .attachments-btn:hover {
-            background-color: var(--blue-hover);
-        }
-        /* the paperclip is an emoji with its own gray color, which is hard to see on blue, so the filter turns it white.
-           Like the move symbol, line-height: 1 stops it making the button taller than the others. Safari cuts off
-           anything outside the box of an element with a filter, so the padding makes the box big enough for the whole
-           emoji, and the negative margin stops that from taking up more space in the button. */
-        .attachments-icon {
-            display: inline-block;
-            padding: 5px;
-            margin: -5px;
-            line-height: 1;
-            transform: scale(1.2);
-            filter: brightness(0) invert(1);
+        /* the paperclip is a drawing instead of an emoji, as emojis have their own colors. Lines are drawn in the text color. */
+        .paperclip-icon {
+            width: 18px;
+            height: 18px;
+            margin: -3px 0; /* stops it making the button taller than the others */
+            vertical-align: middle;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
         }
         .attachment-count {
             position: absolute;
@@ -369,6 +371,7 @@
             padding: 0 4px;
             border-radius: 8px;
             background-color: #333;
+            color: white;
             font-size: 11px;
             line-height: 16px;
         }
@@ -475,14 +478,19 @@
         /* ── Buttons below the table, the picked song and the timer ──────── */
         .actions {
             display: flex;
+            flex-wrap: wrap; /* the buttons go below each other if they don't fit next to each other */
             justify-content: center;
             gap: 10px;
             margin-top: 10px;
             border-top: 1px solid #ddd;
             padding-top: 10px;
         }
+        /* the most important buttons on the page */
         .actions button {
+            padding: 14px 18px;
             background-color: var(--blue);
+            font-size: 16px;
+            font-weight: bold;
         }
         .actions button:hover {
             background-color: var(--blue-hover);
@@ -567,6 +575,9 @@
             .attachments-btn {
                 margin-right: 4px;
             }
+            .actions button {
+                width: 100%;
+            }
             /* give audio players the full width of the attachments panel, with the buttons below them */
             #attachmentList li:has(audio) {
                 flex-wrap: wrap;
@@ -578,6 +589,12 @@
     </style>
 </head>
 <body>
+    <!-- the paperclip drawing, which is used in several places with <use href="#paperclip"> -->
+    <svg style="display: none">
+        <symbol id="paperclip" viewBox="0 0 24 24">
+            <path transform="rotate(45 12 12)" d="M17 8v8a5 5 0 0 1-10 0V5.5a3.5 3.5 0 0 1 7 0V15a2 2 0 0 1-4 0V8"/>
+        </symbol>
+    </svg>
     <header>
         <div class="title">
             <h1>Practice Roulette</h1>
@@ -596,7 +613,7 @@
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
             Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.<br/>
-            Use 📎 to attach links, sheet music or audio files to a song.<br/>
+            Use <svg class="paperclip-icon" role="img" aria-label="the paperclip"><use href="#paperclip"></use></svg> to attach links, sheet music or audio files to a song.<br/>
             Use the ⋯ menu to add, rename or delete song lists, and to export or import them.
         </p>
 
@@ -636,7 +653,7 @@
             </tbody>
             <tfoot>
                 <tr>
-                    <td><button class="add-song-btn" onclick="addSongRow()">Add song</button></td>
+                    <td><button class="add-song-btn outlined-btn" onclick="addSongRow()">Add song</button></td>
                     <td></td>
                     <td></td>
                 </tr>
@@ -1069,13 +1086,13 @@
                 <td><input type="text" class="song-name" placeholder="Song name"></td>
                 <td><input type="number" class="priority" min="1" max="100"></td>
                 <td class="row-actions">
-                    <button class="attachments-btn" onclick="openAttachments(this)"><span class="attachments-icon">📎</span><span class="attachment-count"></span></button>
+                    <button class="attachments-btn outlined-btn" onclick="openAttachments(this)"><svg class="paperclip-icon" aria-hidden="true"><use href="#paperclip"></use></svg><span class="attachment-count"></span></button>
                     <span class="move-control">
                         <!-- the button is only the visible face: clicks go to the select laid on top of it -->
-                        <button class="move-btn" tabindex="-1" aria-hidden="true"><span class="move-icon">⇄</span></button>
+                        <button class="move-btn outlined-btn" tabindex="-1" aria-hidden="true"><span class="move-icon">⇄</span></button>
                         <select title="Move this song to another list" aria-label="Move this song to another list" onchange="moveSongRow(this)"></select>
                     </span>
-                    <button class="delete-btn" onclick="removeSongRow(this)">✖</button>
+                    <button class="delete-btn outlined-btn" onclick="removeSongRow(this)">✖</button>
                 </td>
             `;
             // the values are set here rather than in the HTML above, so that song names containing characters like

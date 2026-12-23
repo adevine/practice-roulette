@@ -97,9 +97,9 @@ To test by hand: opening the CSV in Excel, Numbers and Google Sheets and importi
 
 Goal: the page had become busy, with a bright button for everything. What's used most should stand out, and what's used rarely should be out of the way. Done between steps 2 and 3 of the new export and import. Each is its own commit, so they can be reviewed separately:
 
-1. DONE: A "..." menu (`#listMenu`) next to the song list dropdown, with New list, Rename and Delete for the current list, and Export and Import for all lists. It's a `<details>` element instead of a popover, so that it also works on older iPads.
-2. Quieter buttons in the song rows: plain grey icons without a background. ✖ turns red when pointed at, and 📎 is blue for songs that have attachments.
-3. Make the practice buttons stand out: "What should I practice now?" as the only solid button, with the timer button and "Add song" outlined.
+1. DONE (0439f94): A "..." menu (`#listMenu`) next to the song list dropdown, with New list, Rename and Delete for the current list, and Export and Import for all lists. It's a `<details>` element instead of a popover, so that it also works on older iPads.
+2. DONE: Quieter buttons in the song rows: outlined like "Add song", in blue, and red for ✖. Plain icons without an outline were tried first, but it was hard to tell that they were buttons. The paperclip is now an inline SVG, as emojis can't be given another color in a way that works in Safari.
+3. DONE: Make the practice buttons stand out: they are larger, bold and solid, and "Add song" is outlined. On phones, the practice buttons are below each other.
 
 ### Done: song attachments (planned and finished 2026-12-22)
 

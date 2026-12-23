@@ -91,6 +91,8 @@ test("the buttons fit on every screen size", async t => {
             if (groups.flat().some(({ left, right }) => left < 0 || right > width)) return "off the screen";
             if (groups.some(boxes => boxes.some((a, i) => boxes.slice(i + 1).some(b => overlaps(a, b))))) return "overlap";
             const [label, select] = listControls;
+            // the text in these buttons is 16px high, so with two lines they would be over 60px high
+            if (getBoxes(".actions button").some(({ height }) => height > 50)) return "a practice button has two lines of text";
             if (label.bottom < select.top || label.height > 30) return "the list controls take up more than one line";
             return null;
         }, width);
