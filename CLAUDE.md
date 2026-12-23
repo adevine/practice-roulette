@@ -15,12 +15,88 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 - No build step. Pushing to Github alone is enough to trigger a deploy.
 - No new dependencies, frameworks or services without asking first.
 - No special dashes anywhere (i.e. endash or emdash). Just use hyphens instead.
+- Browser storage is shared with the sister apps. localStorage, IndexedDB and the Cache API belong to the whole origin (https://www.alexdevine.com), not to a path, so /violin-tuner/ and /call-and-response/ see the same data. Therefore:
+    - Prefix all NEW storage names with `practiceRoulette`, e.g. a localStorage key `practiceRoulette.someKey`. This matches the style suggested in call-and-response (`callAndResponse.key`).
+    - The older keys without a prefix stay as they are: `songs`, `songLists`, `currentListId`, `browserId`, `saveTime`, `gat`, `gdriveTokenExpiresAt`. As of 2026-12-22 none of them clash with the sister apps (violin-tuner uses `instrument`, `mode`, `intonation` and `key`).
+    - Never clear storage wholesale (e.g. `localStorage.clear()`), as that would delete the other apps' data too.
 
 ## Status
 
 Track current updates and next steps here in this section.
 
-### In progress: multiple song lists (started 2026-12-06)
+### In progress: song attachments (planned 2026-12-22)
+
+Goal: users can add attachments to any song, and see them when that song is picked to practice. There are 3 types:
+
+- Links: web addresses, e.g. YouTube videos or online sheet music.
+- Sheet music files: PDF, JPG, PNG and WebP.
+- Playalong files: audio only for now, as MP3, M4A and WAV.
+
+Decisions:
+
+- Files work without Google Drive, with a note saying they are stored only in this browser. When Drive is connected they sync automatically, with no separate setting.
+- The maximum size is 100 MB per file.
+- Export/import is not extended to attachments, as it will be completely revamped after this feature.
+- No new dependencies, and no change to the Drive scope.
+
+How it works for the user:
+
+- Each song row gets a 📎 button showing the number of attachments. It opens a panel for that song to add a link or file, and to open, rename or remove attachments. The app works out the type of a file by itself. Songs need a name before they can have attachments.
+- When a song is picked, its attachments are shown under "You should practice...", with a built-in player for audio. Images open over the page. Links and PDFs open in a new tab.
+
+Data shape:
+
+- Songs become `{ id, name, priority, attachments }`, where `id` comes from `crypto.randomUUID()`.
+- Attachments are `{ id, type: "link", name, url }`, or `{ id, type: "sheetMusic" | "audio", name, mimeType, size }` for files. They are saved with the song lists, in localStorage and `songs.json`.
+- File contents are never put in localStorage or `songs.json`. They go in an IndexedDB database named `practiceRoulette`, in an `attachmentFiles` store, by attachment id.
+- In Drive, each file is saved separately in the app data folder, named `attachment-<attachment id>`, so no Drive file ids need storing.
+- File contents never change after being added (only added or deleted), so they can't have edit conflicts.
+
+Security rules:
+
+- Only accept the file types above, checking the first bytes of the file and not just its name or the type the browser reports. Set the type of the Blob ourselves from that check, including for files downloaded from Drive.
+- Never allow SVG or HTML files. Opened from our page they could run script as www.alexdevine.com, with access to the Drive token and the data of all the sister apps.
+- Links must be `http:` or `https:`. Check this when showing a link as well as when adding it, as data can also come from Drive (and later from imports). Open links with `rel="noopener noreferrer"`.
+- Set attachment names with `textContent` or `value`, never by putting them into HTML.
+
+Planned commits, each small and self-contained:
+
+1. Song ids and the `attachments` array, no visible UI change.
+    - Saving currently rebuilds songs from the table as only name and priority, which would lose attachments, so rows need to keep their song's id and attachments. Moving a song keeps both.
+    - Songs without ids (from localStorage, Drive or import) are given one when loaded, without changing the save time.
+    - `songListsHaveSameContent` must ignore song ids, as browsers that migrated separately have different ones.
+    - A row whose name is blank is currently dropped when saving. If its song has attachments, keep the last saved name instead.
+    - Export only names and priorities, so links don't include attachments the other browser can't open.
+2. Links: the 📎 button and the attachments panel. Ask for confirmation before deleting a song that has attachments, and mention attachments when deleting a list. Check that the row still fits on phones.
+3. Files, stored in this browser only.
+    - Ask the browser to keep our data (`navigator.storage.persist()`) when the first file is added. It may refuse.
+    - Show a clear message if a file is too big, is not an allowed type, can't be played, or doesn't fit in the browser's storage.
+    - Deleting an attachment, song or list also deletes its files.
+    - Load files when the panel opens, so that opening one is a direct click on a real link. Safari may block a new tab opened after a wait.
+    - Test adding a photo on an iPhone, as its photos are often HEIC, which is not an allowed type.
+    - Update privacy-practiceroulette.html in the adevine.github.io repo, which currently says only the practice list is stored. Cover files in the browser and in Drive.
+4. Show the picked song's attachments when practicing. Only redraw them when a song is picked, not on every tick of the countdown, or audio would stop. When the timer picks a new song, stop any audio playing.
+5. Sync files to Drive.
+    - First test whether disconnecting (which revokes the app's access) makes Google delete the app data folder. If it does, change disconnecting so that it doesn't delete the user's files.
+    - Upload after adding a file, and after each sync upload any files that are missing from Drive. Files over 5 MB need Drive's resumable upload.
+    - Download a file from Drive when it is first needed, then keep it in this browser.
+    - Show in the panel whether each file is saved to Drive, waiting to upload, or not available. Tell the user if their Drive is full.
+    - Files in the app data folder can't go to the trash, so deleting is permanent. Only delete a Drive file when the user deletes its attachment, never just because no song refers to it, as another browser's lists may still do so. Deletions made while not connected are remembered in `practiceRoulette.pendingDriveDeletes` and done after the next sync.
+
+Future:
+
+- Video playalongs (e.g. MP4 and MOV). Phone videos can reach 100 MB in a minute or two, and not all browsers play every format.
+- Revamp export/import, including attachments. Files could then come from other people, so apply the security rules above to everything imported.
+- MusicXML or Guitar Pro files, which would need a new library to display.
+- Clean up files that no song refers to any more, e.g. after the Drive lists replaced the local ones.
+
+Known limitations:
+
+- By default Safari can delete all of a site's stored data after 7 days of browser use without a visit. Without Drive, attached files would be lost (as song lists already are).
+- Browsers slow down background tabs, so the practice timer bell can ring late while a PDF or link is open in another tab.
+- A browser or tab still running a version of the page from before attachments removes them from the song lists when it saves. The files themselves are not deleted.
+
+### Done: multiple song lists (started 2026-12-06)
 
 Goal: users can have multiple named song lists instead of a single list, selectable from a dropdown, with the ability to create, rename and delete lists. Everyone starts with one list named "Default Song List".
 
