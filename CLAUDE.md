@@ -61,13 +61,13 @@ Security rules:
 
 Planned commits, each small and self-contained:
 
-1. DONE: Song ids and the `attachments` array, no visible UI change.
+1. DONE (e6be483): Song ids and the `attachments` array, no visible UI change.
     - Saving currently rebuilds songs from the table as only name and priority, which would lose attachments, so rows need to keep their song's id and attachments. Moving a song keeps both.
     - Songs without ids (from localStorage, Drive or import) are given one when loaded, without changing the save time.
     - `songListsHaveSameContent` must ignore song ids, as browsers that migrated separately have different ones.
     - A row whose name is blank is currently dropped when saving. If its song has attachments, keep the last saved name instead.
     - Export only names and priorities, so links don't include attachments the other browser can't open.
-2. Links: the 📎 button and the attachments panel. Ask for confirmation before deleting a song that has attachments, and mention attachments when deleting a list. Check that the row still fits on phones.
+2. DONE: Links: the 📎 button and the attachments panel (a native `<dialog>`). Asks for confirmation before deleting a song that has attachments, and mentions attachments when deleting a list. The panel closes if the song table is redrawn, e.g. when a Drive sync replaces the lists. Attachments are always shown through `createAttachmentLink`, which checks the address with `parseWebAddress`.
 3. Files, stored in this browser only.
     - Ask the browser to keep our data (`navigator.storage.persist()`) when the first file is added. It may refuse.
     - Show a clear message if a file is too big, is not an allowed type, can't be played, or doesn't fit in the browser's storage.

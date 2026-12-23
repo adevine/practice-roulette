@@ -102,6 +102,12 @@
         }
 
         /* ── Buttons ─────────────────────────────────────────────────────── */
+        /* these are Chrome's defaults, set here because Safari's default text for buttons and text boxes is much smaller */
+        button,
+        input {
+            font-family: Arial, sans-serif;
+            font-size: 13.333px;
+        }
         button {
             cursor: pointer;
             padding: 10px 15px;
@@ -239,6 +245,106 @@
             display: none;
         }
 
+        /* the attachments button, with the number of attachments in a small circle on its corner */
+        .attachments-btn {
+            position: relative;
+            margin-right: 6px;
+            background-color: var(--blue);
+        }
+        .attachments-btn:hover {
+            background-color: var(--blue-hover);
+        }
+        /* the paperclip is an emoji with its own gray color, which is hard to see on blue, so the filter turns it white.
+           Like the move symbol, line-height: 1 stops it making the button taller than the others. Safari cuts off
+           anything outside the box of an element with a filter, so the padding makes the box big enough for the whole
+           emoji, and the negative margin stops that from taking up more space in the button. */
+        .attachments-icon {
+            display: inline-block;
+            padding: 5px;
+            margin: -5px;
+            line-height: 1;
+            transform: scale(1.2);
+            filter: brightness(0) invert(1);
+        }
+        .attachment-count {
+            position: absolute;
+            top: -6px;
+            right: -5px;
+            min-width: 16px;
+            box-sizing: border-box;
+            padding: 0 4px;
+            border-radius: 8px;
+            background-color: #333;
+            font-size: 11px;
+            line-height: 16px;
+        }
+        .attachment-count:empty {
+            display: none;
+        }
+
+        /* ── Attachments panel for a song ────────────────────────────────── */
+        #attachmentsDialog {
+            width: 500px;
+            max-width: 90vw;
+            box-sizing: border-box;
+            padding: 20px;
+            border: none;
+            border-radius: 10px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+            color: #333;
+        }
+        #attachmentsDialog::backdrop {
+            background-color: rgba(0, 0, 0, 0.4);
+        }
+        #attachmentsDialog h2 {
+            margin: 0 0 15px;
+            font-size: 1.2em;
+            overflow-wrap: anywhere; /* lets very long song names wrap */
+        }
+        #attachmentsDialog h3 {
+            margin: 20px 0 8px;
+            font-size: 1em;
+        }
+        #attachmentList {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+        #attachmentList li {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 0;
+            border-bottom: 1px solid #ddd;
+        }
+        .attachment-info {
+            flex-grow: 1;
+            min-width: 0; /* lets long names and addresses shrink to fit, instead of pushing the buttons out */
+        }
+        .attachment-name {
+            overflow-wrap: anywhere;
+        }
+        .attachment-address {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: 0.8em;
+            color: #888;
+        }
+        #addLinkForm input {
+            margin-bottom: 8px;
+        }
+        .dialog-buttons {
+            display: flex;
+            justify-content: space-between;
+        }
+        .add-link-btn {
+            background-color: var(--green);
+        }
+        .add-link-btn:hover {
+            background-color: var(--green-hover);
+        }
+
         /* ── Buttons below the table, the picked song and the timer ──────── */
         .actions {
             display: flex;
@@ -318,6 +424,9 @@
             .priority {
                 max-width: 55px;
             }
+            #songTable th:first-child {
+                width: 100%; /* song names get all the space the other columns don't need */
+            }
             th {
                 padding: 10px 4px;
             }
@@ -327,7 +436,8 @@
             .row-actions button {
                 width: 30px;
             }
-            .move-control {
+            .move-control,
+            .attachments-btn {
                 margin-right: 4px;
             }
         }
@@ -346,7 +456,8 @@
             Enter the names of songs you want to practice along with their practice priority (1-100).<br/>
             A higher priority makes a song more likely to be chosen.<br/>
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
-            Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.
+            Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.<br/>
+            Use 📎 to attach links to a song, such as videos or sheet music.
         </p>
 
         <!-- song list selector: chooses which list is shown in the table below, or creates a new list -->
@@ -392,6 +503,26 @@
         <div id="timer-controls"></div>
     </div>
 
+    <!-- panel for a song's attachments, opened by the 📎 button in its row (see openAttachments) -->
+    <dialog id="attachmentsDialog" aria-labelledby="attachmentsHeading" onclose="attachmentsRow = null">
+        <h2 id="attachmentsHeading"></h2>
+        <ul id="attachmentList">
+            <!-- Attachments will be added dynamically here -->
+        </ul>
+        <p id="noAttachments">No attachments yet.</p>
+
+        <h3>Add a link</h3>
+        <form id="addLinkForm" onsubmit="addLink(event)">
+            <!-- not type="url", as that would reject addresses typed without https:// -->
+            <input type="text" id="linkUrl" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Web address, e.g. a YouTube video" aria-label="Web address" required>
+            <input type="text" id="linkName" autocomplete="off" placeholder="Name (optional)" aria-label="Name (optional)">
+            <div class="dialog-buttons">
+                <button class="add-link-btn">Add link</button>
+                <button type="button" class="list-btn" onclick="closeAttachments()">Close</button>
+            </div>
+        </form>
+    </dialog>
+
     <!-- short message shown by showToast(); role="status" lets screen readers announce it -->
     <div id="toast" role="status" aria-live="polite"></div>
 
@@ -424,6 +555,8 @@
         // could cause race conditions when saving to Google Drive. This is the id of that delayed save's timeout
         // while one is waiting, otherwise null (see saveSongTableAfterDelay).
         let pendingSaveTimeoutId = null;
+
+        let attachmentsRow = null; // the song table row whose attachments panel is open, otherwise null
 
         // Picking songs and the practice timer
         let pickedSong = "";                  // name of the song most recently picked to practice
@@ -649,7 +782,9 @@
             }
             const currentList = getCurrentList();
             const songCount = currentList.songs.length;
-            const songsText = songCount === 0 ? "" : ` and its ${songCount === 1 ? "1 song" : `${songCount} songs`}`;
+            const attachmentCount = currentList.songs.flatMap(song => song.attachments).length;
+            const attachmentsText = attachmentCount === 0 ? "" : ` (with ${countText(attachmentCount, "attachment")})`;
+            const songsText = songCount === 0 ? "" : ` and its ${countText(songCount, "song")}${attachmentsText}`;
             if (!confirm(`Are you sure you want to delete the song list "${currentList.name}"${songsText}? This cannot be undone.`)) {
                 return;
             }
@@ -666,6 +801,10 @@
 
         // Replaces all rows in the song table with the given songs. If there are no songs, a single empty row is added.
         function renderSongTable(songs) {
+            // the attachments panel belongs to a row that's about to be removed. It can be open here when a Google
+            // Drive sync finishes in the background.
+            closeAttachments();
+
             const tableBody = document.querySelector("#songTable tbody");
             tableBody.innerHTML = "";
             if (songs.length === 0) {
@@ -690,6 +829,7 @@
                 <td><input type="text" class="song-name" placeholder="Song name"></td>
                 <td><input type="number" class="priority" min="1" max="100"></td>
                 <td class="row-actions">
+                    <button class="attachments-btn" onclick="openAttachments(this)"><span class="attachments-icon">📎</span><span class="attachment-count"></span></button>
                     <span class="move-control">
                         <!-- the button is only the visible face: clicks go to the select laid on top of it -->
                         <button class="move-btn" tabindex="-1" aria-hidden="true"><span class="move-icon">⇄</span></button>
@@ -703,6 +843,7 @@
             row.querySelector(".song-name").value = song.name;
             row.querySelector(".priority").value = song.priority;
             fillMoveSelect(row.querySelector(".move-control select"));
+            updateAttachmentsButton(row);
 
             // requestAnimationFrame ensures the DOM updates have been made before we try to set focus
             if (focusNameBox) {
@@ -720,9 +861,16 @@
             return { ...row.song, name, priority };
         }
 
-        // Called when a row's ✖ button is clicked
+        // Called when a row's ✖ button is clicked. Asks first if the song has attachments, as they are deleted too.
         function removeSongRow(button) {
-            button.closest("tr").remove();
+            const row = button.closest("tr");
+            const attachmentCount = row.song.attachments.length;
+            const question = `Are you sure you want to delete the song "${getDisplayName(row)}" ` +
+                `and its ${countText(attachmentCount, "attachment")}? This cannot be undone.`;
+            if (attachmentCount > 0 && !confirm(question)) {
+                return;
+            }
+            row.remove();
             saveSongTable();
         }
 
@@ -802,6 +950,149 @@
         function cancelPendingEdits() {
             clearTimeout(pendingSaveTimeoutId);
             pendingSaveTimeoutId = null;
+        }
+
+        // ── Attachments ──────────────────────────────────────────────────────
+        // The attachments panel, opened by the 📎 button in each song row. Attachments are saved as part of their song,
+        // each { id, type: "link", name, url }.
+
+        // Returns the song name to show for a row, which is the last saved name if its name box is currently blank
+        function getDisplayName(row) {
+            return getSongFromRow(row).name || row.song.name;
+        }
+
+        // Shows the number of attachments on a row's 📎 button (or no number if there are none)
+        function updateAttachmentsButton(row) {
+            const count = row.song.attachments.length;
+            const button = row.querySelector(".attachments-btn");
+            button.querySelector(".attachment-count").textContent = count || "";
+            button.title = count === 0 ? "Add attachments" : countText(count, "attachment");
+            button.setAttribute("aria-label", button.title);
+        }
+
+        // Called when a row's 📎 button is clicked
+        function openAttachments(button) {
+            const row = button.closest("tr");
+            if (!getSongFromRow(row).name && row.song.attachments.length === 0) {
+                // a row with no name isn't a saved song, so there's nothing to attach to
+                showToast("Enter a song name first");
+                row.querySelector(".song-name").focus();
+                return;
+            }
+
+            attachmentsRow = row;
+            document.getElementById("attachmentsHeading").textContent = `Attachments for "${getDisplayName(row)}"`;
+            document.getElementById("addLinkForm").reset();
+            renderAttachments();
+            document.getElementById("attachmentsDialog").showModal();
+        }
+
+        // Closes the attachments panel, if it's open (the Esc key closes it too, without calling this)
+        function closeAttachments() {
+            document.getElementById("attachmentsDialog").close();
+        }
+
+        // Redraws the attachments in the open panel
+        function renderAttachments() {
+            const attachments = attachmentsRow.song.attachments;
+            const attachmentList = document.getElementById("attachmentList");
+            attachmentList.innerHTML = "";
+            attachments.forEach(attachment => {
+                const item = document.createElement("li");
+                item.innerHTML = `
+                    <div class="attachment-info">
+                        <div class="attachment-name"></div>
+                        <div class="attachment-address"></div>
+                    </div>
+                    <button class="list-btn">Rename</button>
+                    <button class="delete-btn">Remove</button>
+                `;
+                item.querySelector(".attachment-name").append(createAttachmentLink(attachment));
+                item.querySelector(".attachment-address").textContent = attachment.url;
+                item.querySelector(".list-btn").onclick = () => renameAttachment(attachment);
+                item.querySelector(".delete-btn").onclick = () => removeAttachment(attachment);
+                attachmentList.append(item);
+            });
+            document.getElementById("noAttachments").hidden = attachments.length > 0;
+        }
+
+        // Returns an element showing an attachment's name, which opens it in a new tab when clicked. If its address
+        // isn't a safe web address, returns only the name as plain text.
+        function createAttachmentLink(attachment) {
+            const url = parseWebAddress(attachment.url);
+            const element = document.createElement(url ? "a" : "span");
+            element.textContent = attachment.name;
+            if (url) {
+                element.href = url.href;
+                element.target = "_blank";
+                element.rel = "noopener noreferrer"; // the opened site gets no access to, or information about, this page
+            }
+            return element;
+        }
+
+        // Returns a URL object for an http or https address, or null for anything else. SECURITY: this must be checked
+        // whenever an address is shown as a link, not only when it's added, as the data can also come from Google
+        // Drive. Otherwise a "javascript:" address could run code in this page when clicked.
+        function parseWebAddress(address) {
+            try {
+                const url = new URL(address);
+                return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+            } catch (e) {
+                return null; // not an address at all
+            }
+        }
+
+        // Like parseWebAddress, but for text typed by the user, where https:// can be left out (e.g. "youtube.com/abc")
+        function parseTypedWebAddress(text) {
+            // text like "mailto:" at the start means it already has a type, unless it's a port, e.g. "example.com:8080"
+            if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(text)) {
+                return parseWebAddress(text);
+            }
+            const url = parseWebAddress(`https://${text}`);
+            // without a dot it's most likely not meant as an address, e.g. just a word
+            return url && url.hostname.includes(".") ? url : null;
+        }
+
+        // Called when the "Add link" form in the attachments panel is submitted
+        function addLink(event) {
+            event.preventDefault(); // stops the browser from reloading the page, which is what forms do by default
+            const url = parseTypedWebAddress(document.getElementById("linkUrl").value.trim());
+            if (!url) {
+                alert("Please enter a valid web address, e.g. https://www.youtube.com");
+                return;
+            }
+
+            // without a name, use the site's name, e.g. "youtube.com"
+            const name = document.getElementById("linkName").value.trim() || url.hostname.replace(/^www\./, "");
+            attachmentsRow.song.attachments.push({ id: crypto.randomUUID(), type: "link", name, url: url.href });
+            saveAttachments();
+            document.getElementById("addLinkForm").reset();
+        }
+
+        function renameAttachment(attachment) {
+            const name = prompt("Enter a new name for this attachment:", attachment.name);
+            if (name === null || name.trim() === "") {
+                return;
+            }
+            attachment.name = name.trim();
+            saveAttachments();
+        }
+
+        function removeAttachment(attachment) {
+            if (!confirm(`Are you sure you want to remove the attachment "${attachment.name}"?`)) {
+                return;
+            }
+            const attachments = attachmentsRow.song.attachments;
+            attachments.splice(attachments.indexOf(attachment), 1);
+            saveAttachments();
+        }
+
+        // Saves after any change to the attachments in the open panel, and redraws them
+        function saveAttachments() {
+            // attachments are part of their song, so saving the table saves them too
+            saveSongTable();
+            updateAttachmentsButton(attachmentsRow);
+            renderAttachments();
         }
 
         // ── Picking songs and the practice timer ─────────────────────────────
@@ -1362,6 +1653,11 @@
             toast.classList.add("visible");
             clearTimeout(toastTimeoutId);
             toastTimeoutId = setTimeout(() => toast.classList.remove("visible"), 3000);
+        }
+
+        // Returns a count with its noun, e.g. "1 song" or "2 songs"
+        function countText(count, noun) {
+            return `${count} ${noun}${count === 1 ? "" : "s"}`;
         }
 
         // Enables the "Export all lists" button unless there's nothing to export, i.e. all that's left is a single
