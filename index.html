@@ -500,15 +500,19 @@
             margin: 0 auto 10px;
         }
 
-        /* ── Buttons below the table, the picked song and the timer ──────── */
+        /* ── Practice buttons, the picked song and the timer ─────────────── */
+        /* the lines separate this from the song list dropdown above and the song table below */
+        .practice {
+            margin: 10px 0 15px;
+            border: solid #ddd;
+            border-width: 1px 0;
+            padding: 15px 0;
+        }
         .actions {
             display: flex;
             flex-wrap: wrap; /* the buttons go below each other if they don't fit next to each other */
             justify-content: center;
             gap: 10px;
-            margin-top: 10px;
-            border-top: 1px solid #ddd;
-            padding-top: 10px;
         }
         /* the most important buttons on the page */
         .actions button {
@@ -523,7 +527,7 @@
         #result {
             font-size: 1.2em;
             font-weight: bold;
-            margin-top: 20px;
+            margin: 15px 0 10px;
             text-align: center;
             color: #333;
         }
@@ -551,6 +555,11 @@
         #timer-controls {
             text-align: center;
             margin-top: 10px;
+        }
+        /* no space for these when there's nothing in them */
+        #result:empty,
+        #timer-controls:empty {
+            display: none;
         }
         .stop-timer-btn {
             background-color: var(--red);
@@ -691,6 +700,19 @@
             <input type="file" id="importPicker" accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed" hidden onchange="importPickedFile()">
         </div>
 
+        <!-- picking a song and the timer. It's above the songs, so that it's on the screen however many songs there are. -->
+        <div class="practice">
+            <div class="actions">
+                <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
+                <button onclick="startPracticeTimer();">Start a practice timer</button>
+            </div>
+            <p id="result"></p>
+            <div id="pickedAttachments">
+                <!-- The picked song's attachments will be added dynamically here -->
+            </div>
+            <div id="timer-controls"></div>
+        </div>
+
         <table id="songTable">
             <thead>
                 <tr>
@@ -710,16 +732,6 @@
                 </tr>
             </tfoot>
         </table>
-
-        <div class="actions">
-            <button onclick="stopPracticeTimer(); pickSong();">What should I practice now?</button>
-            <button onclick="startPracticeTimer();">Start a practice timer</button>
-        </div>
-        <p id="result"></p>
-        <div id="pickedAttachments">
-            <!-- The picked song's attachments will be added dynamically here -->
-        </div>
-        <div id="timer-controls"></div>
     </div>
 
     <!-- panel for a song's attachments, opened by the 📎 button in its row (see openAttachments) -->
@@ -1740,12 +1752,15 @@
         // saved yet.
         function pickSong() {
             const rows = [...document.querySelectorAll("#songTable tbody tr")];
-            const songs = rows.map(getSongFromRow).filter(song => song.name && song.priority > 0);
+            const namedSongs = rows.map(getSongFromRow).filter(song => song.name);
+            const songs = namedSongs.filter(song => song.priority > 0);
             const previousSong = pickedSong;
 
             if (songs.length === 0) {
                 pickedSong = null;
-                document.getElementById("result").textContent = "No songs to choose from!";
+                // there can also be songs that all have priority 0
+                document.getElementById("result").textContent =
+                    namedSongs.length === 0 ? "Add some songs below first" : "No songs to choose from!";
             } else {
                 pickedSong = weightedRandomChoice(songs);
                 document.getElementById("result").textContent = `You should practice "${pickedSong.name}"`;

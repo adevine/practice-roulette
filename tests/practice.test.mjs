@@ -57,7 +57,13 @@ test("picking a song", async t => {
     await page.run(() => switchToList("jazz"));
     await page.checkEqual("switching lists clears the picked song", await page.text("#result"), "");
     await page.click(PICK_BUTTON);
-    await page.checkEqual("a message says when there are no songs", await page.text("#result"), "No songs to choose from!");
+    await page.checkEqual("a message says when there are no songs", await page.text("#result"), "Add some songs below first");
+    await page.run(() => {
+        document.querySelector(".song-name").value = "Paused";
+        document.querySelector(".priority").value = 0;
+    });
+    await page.click(PICK_BUTTON);
+    await page.checkEqual("another message says when all songs have priority 0", await page.text("#result"), "No songs to choose from!");
 
     const shareOfPicks = await page.run(() => {
         // a simple random number generator that always gives the same numbers, so that this test can't fail by chance
@@ -113,10 +119,43 @@ test("the practice timer", async t => {
     await page.run(() => switchToList("jazz"));
     await page.click(PICK_BUTTON, 1);
     await page.run(() => updateCountdown());
-    await page.checkEqual("a message says when there are no songs", await page.text("#result"), "No songs to choose from!");
+    await page.checkEqual("a message says when there are no songs", await page.text("#result"), "Add some songs below first");
     await page.run(() => { document.querySelector(".song-name").value = "Added later"; });
     await finishPeriod();
     await page.check("a song added later is picked", (await page.text("#result")).includes('"Added later"'), await page.text("#result"));
 
+    await page.checkEqual("there are no errors in the page", page.errors, []);
+});
+
+test("the practice area with a long song list", async t => {
+    const page = await openBrowser(t);
+    const songLists = makeSongLists(LINKS);
+    songLists[0].songs.push(...Array.from({ length: 100 }, (_, i) =>
+        ({ id: `song${i}`, name: `Song ${i}`, priority: 1, attachments: [] })));
+    await page.openWith({ songLists });
+    await setRandomNumber(page, FIRST);
+    page.promptText = "5"; // minutes
+
+    // which of these aren't completely on the screen, without scrolling, or aren't above the songs
+    const findProblems = selectors => page.run(selectors => {
+        window.scrollTo(0, 0);
+        const tableTop = document.getElementById("songTable").getBoundingClientRect().top;
+        return selectors.filter(selector => [...document.querySelectorAll(selector)].some(element => {
+            const { top, bottom, height } = element.getBoundingClientRect();
+            return height === 0 || top < 0 || bottom > window.innerHeight || bottom > tableTop;
+        }) || !document.querySelector(selector));
+    }, selectors);
+
+    for (const [device, width, height] of [["computer", 1100, 700], ["phone", 375, 667]]) {
+        await page.setSize(width, height);
+        await page.checkEqual(`on a ${device}, the practice buttons are on the screen, above the songs`,
+            await findProblems([".actions button"]), []);
+        await page.click(PICK_BUTTON, 1);
+        await page.checkEqual(`on a ${device}, so are the picked song, its attachments and the Stop Timer button`,
+            await findProblems(["#result", "#pickedAttachments .attachment-name", ".stop-timer-btn"]), []);
+        await page.click(".stop-timer-btn");
+        await page.checkEqual(`on a ${device}, nothing is left of them after stopping the timer`,
+            await page.run(() => ["result", "pickedAttachments", "timer-controls"].filter(id => document.getElementById(id).offsetHeight > 0)), []);
+    }
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });

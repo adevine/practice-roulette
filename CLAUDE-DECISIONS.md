@@ -115,6 +115,7 @@ Known limitations:
 ## Look of the page
 
 - What's used most should stand out, and what's used rarely should be out of the way. So the practice buttons are large and solid, other buttons are outlined, and managing, exporting and importing lists is in the "..." menu.
+- The practice buttons, the picked song and the timer are above the song table, as a long list would otherwise push them off the screen. Buttons fixed to the bottom of the screen would take up too much space on phones.
 - Song row buttons need their outline. Plain icons were tried, but it was hard to tell that they were buttons.
 - The menu is a `<details>` element instead of a popover, so that it also works on older iPads.
 - The paperclip and the attachment type icons (link, document, audio) are inline SVGs, as emojis can't be given another color in a way that works in Safari.
