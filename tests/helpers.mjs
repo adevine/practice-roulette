@@ -28,6 +28,10 @@ const CONTENT_TYPES = {
     ".webmanifest": "application/manifest+json"
 };
 
+// How long Chrome may take to answer, in milliseconds. Very rarely it gets stuck when it starts, because of a problem in
+// macOS, and the tests would otherwise wait forever.
+const COMMAND_TIMEOUT = 20000;
+
 export const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 // Serves the files in this repo, as GitHub Pages would. Also has an empty page at /blank, used to set up saved data
@@ -64,7 +68,9 @@ async function startChrome() {
         "--headless=new",
         "--remote-debugging-port=0", // picks any free port
         "--no-first-run",
-        "--mute-audio",
+        // Use a pretend speaker. With --mute-audio instead, running the tests many times can leave the Mac's audio service
+        // (coreaudiod) with hundreds of open sessions, which keep it very busy until it's restarted.
+        "--disable-audio-output",
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost", // no access to the internet
         `--user-data-dir=${profileFolder}`,
         "about:blank"
@@ -86,7 +92,9 @@ async function startChrome() {
     const stop = async () => {
         const hasExited = new Promise(resolve => chrome.once("exit", resolve));
         chrome.kill();
+        const forceExit = setTimeout(() => chrome.kill("SIGKILL"), 5000); // in case Chrome is stuck
         await hasExited;
+        clearTimeout(forceExit);
         fs.rmSync(profileFolder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     };
     return { host, stop };
@@ -100,7 +108,7 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     const chrome = await startChrome();
     test.after(chrome.stop);
 
-    const tabs = async () => (await fetch(`http://${chrome.host}/json`)).json();
+    const tabs = async () => (await fetch(`http://${chrome.host}/json`, { signal: AbortSignal.timeout(COMMAND_TIMEOUT) })).json();
     const tab = (await tabs()).find(({ type }) => type === "page");
     const socket = new WebSocket(tab.webSocketDebuggerUrl);
     await new Promise(resolve => socket.onopen = resolve);
@@ -113,7 +121,11 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     // Sends a DevTools protocol command to Chrome, see https://chromedevtools.github.io/devtools-protocol/
     const send = (method, params = {}) => new Promise((resolve, reject) => {
         lastCommandId++;
-        waitingCommands.set(lastCommandId, { resolve, reject });
+        const timer = setTimeout(() => reject(new Error(`Chrome is stuck (no answer to ${method}). Run the test again.`)), COMMAND_TIMEOUT);
+        waitingCommands.set(lastCommandId, {
+            resolve: result => { clearTimeout(timer); resolve(result); },
+            reject: error => { clearTimeout(timer); reject(error); }
+        });
         socket.send(JSON.stringify({ id: lastCommandId, method, params }));
     });
 

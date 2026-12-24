@@ -49,4 +49,5 @@ The other files are shared code (helpers.mjs), a stand-in for Google Drive (fake
 
 - The tests use their own empty browser profile and a fake Google Drive, so they never touch your song lists or your Google account.
 - They can't check the real Google Drive or real iPhones, so try those by hand after changing anything related to them.
+- Very rarely, Chrome gets stuck on a Mac when it starts. The test then fails after about 20 seconds, with a message to run it again.
 - This folder is listed in _config.yml, so it isn't published to the website.
