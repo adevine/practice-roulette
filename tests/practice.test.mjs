@@ -29,6 +29,13 @@ test("picking a song", async t => {
     await page.checkEqual("shows the song", await page.text("#result"), 'You should practice "Minuet"');
     await page.checkEqual("shows its attachments", await pickedAttachments(page), ["Video", "<b>Bad</b>", "page", "silence"]);
     await page.checkEqual("an unsafe address is not shown as a link", await page.allTexts("#pickedAttachments a"), ["Video", "page"]);
+    const icons = await page.run(() => [...document.querySelectorAll("#pickedAttachments .attachment-name")].map(item => {
+        const icon = item.querySelector(".attachment-type-icon");
+        return icon && [icon.previousSibling.textContent, icon.getAttribute("aria-label"),
+            document.querySelector(icon.querySelector("use").getAttribute("href")).id];
+    }));
+    await page.checkEqual("an icon after each name shows its type, except for an unsafe address", icons,
+        [["Video", "link", "linkIcon"], null, ["page", "document", "documentIcon"], ["silence", "audio", "audioIcon"]]);
     await page.click("#pickedAttachments a", 1);
     await page.check("images open over the page", await page.run(() => document.getElementById("imageDialog").open));
     await page.pressKey("Escape");

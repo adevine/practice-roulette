@@ -536,6 +536,18 @@
         #pickedAttachments .attachment-name {
             margin-bottom: 10px;
         }
+        /* shows whether an attachment is a link, a document or audio, just to the right of its name */
+        .attachment-type-icon {
+            width: 1em;
+            height: 1em;
+            margin-left: 5px;
+            vertical-align: -0.125em; /* centers it on the text */
+            fill: none;
+            stroke: #666;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
         #timer-controls {
             text-align: center;
             margin-top: 10px;
@@ -614,10 +626,22 @@
     </style>
 </head>
 <body>
-    <!-- the paperclip drawing, which is used in several places with <use href="#paperclip"> -->
+    <!-- the icon drawings, which are used elsewhere on the page with e.g. <use href="#paperclip"> -->
     <svg style="display: none">
         <symbol id="paperclip" viewBox="0 0 24 24">
             <path transform="rotate(45 12 12)" d="M17 8v8a5 5 0 0 1-10 0V5.5a3.5 3.5 0 0 1 7 0V15a2 2 0 0 1-4 0V8"/>
+        </symbol>
+        <!-- these three are for the types of attachments, see createAttachmentTypeIcon -->
+        <symbol id="linkIcon" viewBox="0 0 24 24">
+            <path d="M6 18L18 6M8 6h10v10"/>
+        </symbol>
+        <symbol id="documentIcon" viewBox="0 0 24 24">
+            <path d="M14 2H5v20h14V7zM14 2v5h5M9 12h6M9 17h6"/>
+        </symbol>
+        <symbol id="audioIcon" viewBox="0 0 24 24">
+            <path d="M9 18V5l12-2v13"/>
+            <circle cx="6" cy="18" r="3"/>
+            <circle cx="18" cy="16" r="3"/>
         </symbol>
     </svg>
     <header>
@@ -1352,7 +1376,8 @@
             return `${fileType ? fileType.label : "File"}, ${getSizeText(attachment.size)}${driveStatus}`;
         }
 
-        // Returns an element for using an attachment: a link that opens it, or its name and a player for audio
+        // Returns an element for using an attachment: a link that opens it, or its name and a player for audio. The link or
+        // name is always the first thing in it.
         function createAttachmentElement(attachment) {
             const element = document.createElement("div");
             if (attachment.type === "link") {
@@ -1361,7 +1386,7 @@
                 element.append(url ? createNewTabLink(attachment.name, url.href) : attachment.name);
             } else {
                 // shows the name right away, and the rest once the file has been read from storage
-                element.textContent = attachment.name;
+                element.append(attachment.name);
                 fillFileElement(element, attachment);
             }
             return element;
@@ -1399,8 +1424,18 @@
                         showImage(fileUrl, attachment.name);
                     };
                 }
-                element.replaceChildren(link);
+                element.firstChild.replaceWith(link);
             }
+        }
+
+        // Returns an icon that shows what type of attachment it is: a link to another site, a document or audio
+        function createAttachmentTypeIcon({ type }) {
+            const [iconId, label] = type === "link" ? ["linkIcon", "link"]
+                : type === "audio" ? ["audioIcon", "audio"]
+                : ["documentIcon", "document"];
+            const template = document.createElement("template");
+            template.innerHTML = `<svg class="attachment-type-icon" role="img" aria-label="${label}"><use href="#${iconId}"></use></svg>`;
+            return template.content.firstChild;
         }
 
         // Returns a link that opens an address in a new tab
@@ -1728,7 +1763,12 @@
             const items = (pickedSong?.attachments ?? []).map(attachment => {
                 const item = document.createElement("div");
                 item.className = "attachment-name";
-                item.append(createAttachmentElement(attachment));
+                const element = createAttachmentElement(attachment);
+                // a link with an unsafe address is only shown as text, so it doesn't get an icon either
+                if (attachment.type !== "link" || parseWebAddress(attachment.url)) {
+                    element.firstChild.after(createAttachmentTypeIcon(attachment));
+                }
+                item.append(element);
                 return item;
             });
             document.getElementById("pickedAttachments").replaceChildren(...items);

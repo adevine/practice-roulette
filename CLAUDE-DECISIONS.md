@@ -117,4 +117,4 @@ Known limitations:
 - What's used most should stand out, and what's used rarely should be out of the way. So the practice buttons are large and solid, other buttons are outlined, and managing, exporting and importing lists is in the "..." menu.
 - Song row buttons need their outline. Plain icons were tried, but it was hard to tell that they were buttons.
 - The menu is a `<details>` element instead of a popover, so that it also works on older iPads.
-- The paperclip is an inline SVG, as emojis can't be given another color in a way that works in Safari.
+- The paperclip and the attachment type icons (link, document, audio) are inline SVGs, as emojis can't be given another color in a way that works in Safari.
