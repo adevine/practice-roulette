@@ -106,6 +106,7 @@ Known limitations:
 - The name under the icon is "Practice Roulette", although phones may cut it off. Just "Roulette" sounds like a casino, while the app is about practicing.
 - images/icon.svg is the source of the icon. The PNGs (512, 192 and, for iPhones and iPads, 180 pixels) are rendered from it with macOS Quick Look (`qlmanage -t -s <size>`). Re-render them if it changes. Keep the drawing within the central circle of radius 205, as some systems crop icons to a circle.
 - If the app is opened offline, Google's sign-in script can't be loaded. It's loaded once the device is back online (`retryGoogleScriptWhenOnline`), and changes made in the meantime are then saved to Drive, if the connection hasn't expired.
+- Connecting to Google Drive, opening PDFs, exporting, the practice timer's bell and airplane mode all work in the app installed on an iPhone (tested by hand on 2026-12-24). Others have reported problems with the first three in installed iPhone apps, so test them again after changing how they work.
 
 Known limitations:
 

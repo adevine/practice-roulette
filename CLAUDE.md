@@ -39,9 +39,7 @@ Song lists and files can come from someone else, through an import or Google Dri
 
 Keep this section short: only what is in progress, and ideas for later. The plan for a larger feature gets its own file while it's being built (`CLAUDE-PLAN-<feature>.md`, also listed in `_config.yml`). When it's finished, move the decisions worth keeping to CLAUDE-DECISIONS.md, without the steps and commits, and delete the plan.
 
-In progress:
-
-- The installable app is live since 2026-12-23, but still has to be tested on an iPhone: connecting to Google Drive (it opens a popup), opening a PDF and getting back to the app, exporting, the practice timer's bell, and opening the app in airplane mode. Others have reported problems with the first three in installed iPhone apps.
+In progress: nothing at the moment.
 
 Ideas for later:
 
