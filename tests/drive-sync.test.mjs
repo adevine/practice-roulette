@@ -58,8 +58,8 @@ test("uploading and downloading files", async t => {
 
     await page.clickDriveButton();
     const [silence] = await page.savedAttachments();
-    await page.checkEqual("connecting uploads files that were added before", drive.attachmentNames(), [`attachment-${silence.id}`]);
-    const uploadedFile = [...drive.files.values()].find(({ name }) => name === `attachment-${silence.id}`);
+    await page.checkEqual("connecting uploads files that were added before", drive.attachmentNames(), [`test-attachment-${silence.id}`]);
+    const uploadedFile = [...drive.files.values()].find(({ name }) => name === `test-attachment-${silence.id}`);
     await page.check("with the right contents", uploadedFile.contents.equals(readSample("silence.mp3")));
     await page.checkEqual("to the hidden app data folder", uploadedFile.parents, ["appDataFolder"]);
 
@@ -96,7 +96,7 @@ test("uploading and downloading files", async t => {
     await page.waitFor(() => [...document.querySelectorAll("#attachmentList audio")].every(player => player.duration > 0));
     await page.checkEqual("files are downloaded when the panel opens, and then stored", (await page.storedFileIds()).length, 4);
 
-    const downloadCount = () => drive.requests.filter(request => request.startsWith("download attachment")).length;
+    const downloadCount = () => drive.requests.filter(request => request.startsWith("download test-attachment")).length;
     await page.reload();
     await page.openAttachments();
     await page.waitFor(() => document.querySelectorAll("#attachmentList audio").length === 2);

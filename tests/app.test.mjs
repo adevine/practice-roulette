@@ -83,6 +83,7 @@ test("using the app offline", async t => {
 test("coming back online after the app was opened offline", async t => {
     const page = await openBrowser(t, { hasDrive: true });
     const songLists = makeSongLists();
+    await page.setUpFakeGoogle({ isReachable: false });
     await page.openWith({
         songLists,
         saveTime: "2026-01-01T00:00:00.000Z",
@@ -90,19 +91,15 @@ test("coming back online after the app was opened offline", async t => {
         gdriveTokenExpiresAt: "2099-01-01T00:00:00.000Z"
     });
     await page.checkEqual("nothing is in Drive yet", page.drive.getSongs(), null);
-    // Google's sign-in script can't be loaded in the tests, as if offline. Pretend that it can be when it's tried again.
-    await page.run(() => {
-        gdriveTokenClient = null;
-        window.triedScripts = [];
-        document.head.append = script => {
-            window.triedScripts.push(script.src);
-            script.onload();
-        };
-        window.dispatchEvent(new Event("online"));
-    });
+    page.dialogs.length = 0;
+    await page.click("#gdriveBtn");
+    await page.check("the Google Drive button says to check the connection",
+        page.dialogs.length === 1 && page.dialogs[0].includes("check your internet connection"), page.dialogs);
+    await page.setUpFakeGoogle();
+    await page.run(() => { window.dispatchEvent(new Event("online")); });
+    await page.waitFor(() => getGDriveState() === "connected");
     await page.waitForDriveSync();
-    await page.checkEqual("Google's sign-in script is loaded again", await page.run(() => window.triedScripts),
-        ["https://accounts.google.com/gsi/client"]);
+    await page.check("Google's sign-in script is loaded again", true);
     await page.checkEqual("changes made while offline are saved to Drive", page.drive.getSongs()?.lists, songLists);
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });

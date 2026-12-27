@@ -223,7 +223,7 @@ test("with Google Drive", async t => {
     const [first, tone] = await page.savedAttachments();
     await page.checkEqual("a file that's already in Drive is kept", first.id, pageImage.id);
     await page.checkEqual("and only new files are uploaded", page.drive.requests.filter(request => request.startsWith("upload")),
-        [`upload attachment-${tone.id}`]);
-    await page.checkEqual("nothing is deleted", page.drive.attachmentNames(), [first, tone].map(({ id }) => `attachment-${id}`).sort());
+        [`upload test-attachment-${tone.id}`]);
+    await page.checkEqual("nothing is deleted", page.drive.attachmentNames(), [first, tone].map(({ id }) => `test-attachment-${id}`).sort());
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });

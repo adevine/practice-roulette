@@ -43,7 +43,7 @@ If Chrome isn't found, set the `CHROME_PATH` environment variable to where it is
 | app.test.mjs | Installing the page as an app, and using it offline |
 | safari.test.mjs | The parts most likely to differ in Safari. Needs a Mac with Apple's command line tools, and is skipped otherwise |
 
-The other files are shared code (helpers.mjs), a stand-in for Google Drive (fake-drive.mjs), a small program that opens the page in Safari's engine (safari-page.swift), and the files that the tests attach to songs (sample-files). All sample files were made for these tests, and some are broken or disguised on purpose. zipped-by-mac.zip is an export that was unzipped on a Mac and compressed again.
+The other files are shared code (helpers.mjs), a stand-in for Google Drive (fake-drive.mjs), one for Google's script for connecting to it (fake-google.js, which is the same in practice-log), a small program that opens the page in Safari's engine (safari-page.swift), and the files that the tests attach to songs (sample-files). All sample files were made for these tests, and some are broken or disguised on purpose. zipped-by-mac.zip is an export that was unzipped on a Mac and compressed again.
 
 ## Good to know
 

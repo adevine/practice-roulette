@@ -18,6 +18,7 @@ const CACHE_NAME = "practiceRoulette";
 const FILES = [
     "./",
     "index.html",
+    "google-drive.js",
     "manifest.webmanifest",
     "images/icon-192.png",
     "images/icon-512.png",

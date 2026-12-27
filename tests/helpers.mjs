@@ -117,6 +117,8 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     let lastCommandId = 0;
     const waitingCommands = new Map();
     let onPageLoaded = null;
+    let finishedDownloads = 0; // not read by a test yet
+    let googleScript = null; // what is loaded instead of Google's script, or null if Google can't be reached
 
     // Sends a DevTools protocol command to Chrome, see https://chromedevtools.github.io/devtools-protocol/
     const send = (method, params = {}) => new Promise((resolve, reject) => {
@@ -272,6 +274,13 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
         // The attachment ids of all files stored in the browser
         storedFileIds: () => page.run(() => useFileStore("readonly", store => store.getAllKeys())),
 
+        // From now on, Google can be reached, but it's the fake one from fake-google.js. With { isReachable: false }, it's as
+        // if the browser is offline, which is also the case without { hasDrive: true }.
+        async setUpFakeGoogle({ isReachable = true } = {}) {
+            googleScript = isReachable ? fs.readFileSync(path.join(import.meta.dirname, "fake-google.js")) : null;
+            await send("Fetch.enable", { patterns: [{ urlPattern: "https://accounts.google.com/*" }] });
+        },
+
         // Clicks the Google Drive button, and waits until everything has been synced
         async clickDriveButton() {
             await page.click("#gdriveBtn");
@@ -293,9 +302,10 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
         // this can be used again for the next download.
         async waitForDownload() {
             for (let i = 0; i < 100; i++) {
-                const [name] = fs.readdirSync(downloadFolder);
-                // Chrome gives files another name until they are complete
-                if (name && !name.endsWith(".crdownload") && !name.startsWith(".")) {
+                // only look for the file when Chrome says that it's complete, as there is an empty one with its name before that
+                if (finishedDownloads > 0) {
+                    finishedDownloads--;
+                    const [name] = fs.readdirSync(downloadFolder).filter(name => !name.startsWith("."));
                     const filePath = path.join(downloadFolder, name);
                     const contents = fs.readFileSync(filePath);
                     fs.rmSync(filePath);
@@ -334,6 +344,16 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             onPageLoaded?.();
         } else if (method === "Runtime.exceptionThrown") {
             page.errors.push(params.exceptionDetails.exception?.description);
+        } else if (method === "Browser.downloadProgress" && params.state === "completed") {
+            finishedDownloads++;
+        } else if (method === "Fetch.requestPaused") {
+            const { requestId } = params;
+            if (googleScript) {
+                send("Fetch.fulfillRequest", { requestId, responseCode: 200, body: googleScript.toString("base64"),
+                    responseHeaders: [{ name: "Content-Type", value: "text/javascript" }] });
+            } else {
+                send("Fetch.failRequest", { requestId, errorReason: "InternetDisconnected" });
+            }
         } else if (method === "Page.javascriptDialogOpening") {
             page.dialogs.push(params.message);
             send("Page.handleJavaScriptDialog", { accept: page.acceptDialogs, promptText: page.promptText });
@@ -342,34 +362,19 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
     await send("Page.enable");
     await send("Runtime.enable");
     await page.setSize(900, 900);
-    await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadFolder });
+    await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadFolder, eventsEnabled: true });
 
     if (hasDrive) {
         page.drive = await startFakeDrive();
         test.after(page.drive.stop);
-        // runs before the page's own script: sends requests for Google Drive to the fake one, and replaces Google's
-        // sign-in script (which can't be loaded in the tests) with one that always signs in
-        await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${setUpFakeGoogle})("${page.drive.url}")` });
+        await page.setUpFakeGoogle();
+        // runs before the page's own script: sends requests for Google Drive to the fake one
+        await send("Page.addScriptToEvaluateOnNewDocument", { source: `{
+            const realFetch = window.fetch;
+            window.fetch = (url, options) => realFetch(String(url).replace("https://www.googleapis.com", "${page.drive.url}"), options);
+        }` });
     }
     return page;
-}
-
-// Note this runs inside the page, not in Node
-function setUpFakeGoogle(fakeDriveUrl) {
-    const realFetch = window.fetch;
-    window.fetch = (url, options) => realFetch(String(url).replace("https://www.googleapis.com", fakeDriveUrl), options);
-    window.google = {
-        accounts: {
-            oauth2: {
-                initTokenClient: ({ callback }) => ({
-                    requestAccessToken: () => setTimeout(() => callback({ access_token: "test-token", expires_in: 3600 }))
-                }),
-                revoke: (token, callback) => callback()
-            }
-        }
-    };
-    // like the real sign-in script, this is ready before window.onload
-    document.addEventListener("DOMContentLoaded", () => window.initGoogleDrive?.());
 }
 
 // Two song lists to start with: "Recital" with the songs "Minuet" and "Csardas", and "Jazz" with no songs. The

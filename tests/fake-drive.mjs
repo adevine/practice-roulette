@@ -3,7 +3,7 @@
 
 import http from "node:http";
 
-const SONGS_FILE_NAME = "songs.json";
+const SONGS_FILE_NAME = "test-songs.json"; // the name on localhost, see getDriveFileName() in google-drive.js
 const PAUSE_MS = 500; // how long requests take when the fake Drive is slow
 
 // Starts the fake Drive, and returns an object for looking at its files and for making it misbehave
@@ -13,7 +13,7 @@ export async function startFakeDrive() {
 
     const drive = {
         files: new Map(), // each { name, parents, contents, type }, by Drive file id
-        requests: [],     // what was asked for so far, e.g. "download attachment-123"
+        requests: [],     // what was asked for so far, e.g. "download test-attachment-123"
         isFull: false,    // when true, uploads fail because there's no space left
         isBroken: false,  // when true, every request fails
         isSlow: false,    // when true, every request takes a while
@@ -84,7 +84,7 @@ export async function startFakeDrive() {
             drive.requests.push(`upload ${name}`);
             return { body: { id } };
         }
-        if (request.headers.authorization !== "Bearer test-token") {
+        if (!request.headers.authorization?.startsWith("Bearer test-token")) { // the fake Google adds a number
             return { status: 401 };
         }
         if (uploadType === "resumable") {
@@ -97,19 +97,20 @@ export async function startFakeDrive() {
             return {};
         }
         if (uploadType === "multipart") {
-            // only used to create songs.json, which is the last part of the form data
+            // only used to create songs.json. The form data has its details first, and then its contents.
             const text = body.toString();
             const json = text.slice(text.lastIndexOf('{"lists"'), text.lastIndexOf("}") + 1);
-            drive.requests.push(`create ${SONGS_FILE_NAME}`);
-            return { body: { id: drive.addFile(SONGS_FILE_NAME, json) } };
+            const { name } = JSON.parse(text.match(/{"name":.*}/)[0]);
+            drive.requests.push(`create ${name}`);
+            return { body: { id: drive.addFile(name, json) } };
         }
         if (!fileId) {
             // the list of files, in pages, where the page token is simply the position to continue from
-            const isSearch = url.searchParams.has("q"); // the page only ever searches for songs.json
+            const searchedName = url.searchParams.get("q")?.match(/name='(.*?)'/)[1]; // the page only ever searches by name
             const start = Number(url.searchParams.get("pageToken") ?? 0);
             const end = start + drive.pageSize;
             const files = [...drive.files].map(([id, { name }]) => ({ id, name }))
-                .filter(({ name }) => !isSearch || name === SONGS_FILE_NAME);
+                .filter(({ name }) => !searchedName || name === searchedName);
             drive.requests.push("list");
             return { body: { files: files.slice(start, end), nextPageToken: end < files.length ? String(end) : undefined } };
         }

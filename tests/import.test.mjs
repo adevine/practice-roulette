@@ -217,7 +217,7 @@ test("with Google Drive", async t => {
     const [copy] = await page.savedAttachments(2, 0);
     await page.checkEqual("the imported lists are saved to Drive", page.drive.getSongs().lists.map(({ name }) => name), ["Recital", "Jazz", "Folk"]);
     await page.checkEqual("copied files are uploaded, and deleted ones are deleted there too",
-        page.drive.attachmentNames(), [pageImage, copy].map(({ id }) => `attachment-${id}`).sort());
-    await page.check("the deleted file was the other one", !page.drive.attachmentNames().includes(`attachment-${tone.id}`));
+        page.drive.attachmentNames(), [pageImage, copy].map(({ id }) => `test-attachment-${id}`).sort());
+    await page.check("the deleted file was the other one", !page.drive.attachmentNames().includes(`test-attachment-${tone.id}`));
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });

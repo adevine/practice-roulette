@@ -33,6 +33,13 @@ Known limitations:
 
 ## Google Drive syncing
 
+Connecting:
+
+- The code is in google-drive.js, which is shared with practice-log. The names of the access token in localStorage (`gat` and `gdriveTokenExpiresAt`) must stay as they are, or users have to connect again.
+- `getGDriveState` says 'notReady' until Google's script is loaded, even if there is a token that works. So after opening the app offline, nothing is saved to Drive before the lists there and here have been compared.
+
+- On localhost, all files in Drive have `test-` before their names (`getDriveFileName`). The live website uses the same hidden folder, so testing could otherwise change or delete the real data of the same Google account. This includes attached files, as a browser that once synced the real lists has the same attachment ids. Disconnecting isn't separate: it ends the access for the live website too.
+
 Song lists:
 
 - They are saved in Drive as `songs.json`, with `{ lists, browserId, saveTime }`. The older `{ songs, browserId, saveTime }` is still read. Contents that aren't recognized are never overwritten.
@@ -42,7 +49,7 @@ Attached files:
 
 - Each file is saved separately in the app data folder, named `attachment-<attachment id>`, so no Drive file ids need storing.
 - `syncFilesWithDrive` does everything: pending deletes first, then uploads files that are missing from Drive. Syncs are queued so that only one runs at a time, and a failed upload is tried again on the next one.
-- It must never run before the song lists are loaded, as they decide which files are in use. Google's script finishes loading before `window.onload`, so don't call it from `initGoogleDrive`.
+- It must never run before the song lists are loaded, as they decide which files are in use. Google's script finishes loading before `window.onload`, so don't call it as soon as `drive` says that the script is loaded.
 - **A Drive file is only deleted when the user deletes its attachment**, never just because no song refers to it, as another browser's lists may still do so. Deleting is permanent, as files in the app data folder can't go to the trash.
 - Ids of deleted attachments wait in `practiceRoulette.pendingDriveDeletes` until the next sync, which skips any that are in use again (e.g. because the user chose the lists from Drive).
 - Uploads use Drive's resumable upload type, as the others only allow files up to 5 MB.
@@ -105,7 +112,7 @@ Known limitations:
 - Its cache is named `practiceRoulette`, as caches are shared with the sister apps.
 - The name under the icon is "Practice Roulette", although phones may cut it off. Just "Roulette" sounds like a casino, while the app is about practicing.
 - images/icon.svg is the source of the icon. The PNGs (512, 192 and, for iPhones and iPads, 180 pixels) are rendered from it with macOS Quick Look (`qlmanage -t -s <size>`). Re-render them if it changes. Keep the drawing within the central circle of radius 205, as some systems crop icons to a circle.
-- If the app is opened offline, Google's sign-in script can't be loaded. It's loaded once the device is back online (`retryGoogleScriptWhenOnline`), and changes made in the meantime are then saved to Drive, if the connection hasn't expired.
+- If the app is opened offline, Google's sign-in script can't be loaded. It's loaded once the device is back online (by google-drive.js, see `handleGDriveChange` for what happens then), and changes made in the meantime are then saved to Drive, if the connection hasn't expired.
 - Connecting to Google Drive, opening PDFs, exporting, the practice timer's bell and airplane mode all work in the app installed on an iPhone (tested by hand on 2026-12-24). Others have reported problems with the first three in installed iPhone apps, so test them again after changing how they work.
 
 Known limitations:

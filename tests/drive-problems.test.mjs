@@ -20,7 +20,7 @@ test("deleting files", async t => {
     await page.addFiles("page.png", "tone.wav", "silence.mp3");
     await page.waitForDriveSync();
     const [pageImage, tone, silence] = await page.savedAttachments();
-    const names = (...attachments) => attachments.map(({ id }) => `attachment-${id}`).sort();
+    const names = (...attachments) => attachments.map(({ id }) => `test-attachment-${id}`).sort();
 
     await page.click("#attachmentList .delete-btn", 0);
     await page.waitForDriveSync();
@@ -53,13 +53,13 @@ test("deleting files", async t => {
     await page.waitForDriveSync();
     await page.checkEqual("also not while the page is still loading", drive.attachmentNames(), names(silence));
 
-    drive.addFile("attachment-unknown", "x");
-    drive.addFile(`attachment-${silence.id}`, "x"); // two browsers can upload the same file at the same time
+    drive.addFile("test-attachment-unknown", "x");
+    drive.addFile(`test-attachment-${silence.id}`, "x"); // two browsers can upload the same file at the same time
     drive.pageSize = 2;
     await page.click(".row-actions .delete-btn", 0);
     await page.waitForDriveSync();
     await page.checkEqual("deleting a song deletes its files and any copies, but never files of unknown songs",
-        drive.attachmentNames(), ["attachment-unknown"]);
+        drive.attachmentNames(), ["test-attachment-unknown"]);
 
     await page.openAttachments();
     drive.isSlow = true;
@@ -68,8 +68,40 @@ test("deleting files", async t => {
     await page.click("#attachmentList .delete-btn", 0);
     drive.isSlow = false;
     await page.waitForDriveSync();
-    await page.checkEqual("a file deleted during its upload is not left behind", drive.attachmentNames(), ["attachment-unknown"]);
+    await page.checkEqual("a file deleted during its upload is not left behind", drive.attachmentNames(), ["test-attachment-unknown"]);
 
+    await page.checkEqual("there are no errors in the page", page.errors, []);
+});
+
+// On localhost, all files have other names, so that trying something out never changes the real data of the same Google account
+test("files from the live website", async t => {
+    const page = await openBrowser(t, { hasDrive: true });
+    const { drive } = page;
+    const file = { id: "tone", type: "audio", name: "Tone", mimeType: "audio/wav", size: 9 };
+    const liveSongs = JSON.stringify({ lists: [{ id: "live", name: "Live", songs: [] }], browserId: "other-browser", saveTime: LATER });
+    drive.addFile("songs.json", liveSongs);
+    drive.addFile("attachment-tone", "live file");
+    const liveFiles = () => [...drive.files.values()].filter(({ name }) => !name.startsWith("test-"))
+        .map(({ name, contents }) => [name, contents.toString()]);
+
+    // these lists have the same attachment as the live ones, like after syncing with them in an older version
+    await page.openWith({ songLists: makeSongLists([file]), saveTime: EARLIER });
+    await page.clickDriveButton();
+    await page.checkEqual("aren't used on localhost", [page.dialogs, (await page.savedLists())[0].name], [[], "Recital"]);
+    await page.checkEqual("the lists are saved in another file", drive.getSongs().lists[0].name, "Recital");
+    await page.openAttachments();
+    await page.addFiles("page.png");
+    await page.waitForDriveSync();
+    await page.checkEqual("and so are attached files", drive.attachmentNames().filter(name => name.startsWith("test-")).length, 1);
+    await page.click("#attachmentList .delete-btn", 0);
+    await page.click("#attachmentList .delete-btn", 0);
+    await page.waitForDriveSync();
+    await page.checkEqual("deleting everything here only deletes the test files", [(await page.savedAttachments()).length, drive.attachmentNames()],
+        [0, ["attachment-tone", "songs.json"]]);
+    await page.checkEqual("nothing has changed in the live files", liveFiles(), [["songs.json", liveSongs], ["attachment-tone", "live file"]]);
+
+    const names = await page.run(() => ["localhost", "127.0.0.1", "[::1]", "www.alexdevine.com"].map(hostName => getDriveFileName("songs.json", hostName)));
+    await page.checkEqual("the live website uses the normal names", names, ["test-songs.json", "test-songs.json", "test-songs.json", "songs.json"]);
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });
 
@@ -81,7 +113,7 @@ test("when something goes wrong", async t => {
     const unsafeFile = { id: "unsafe", type: "sheetMusic", name: "Unsafe", mimeType: "image/png", size: 9 };
     const lateFile = { id: "late", type: "audio", name: "Late", mimeType: "audio/mpeg", size: 9 };
     drive.setSongs({ lists: makeSongLists([unsafeFile, lateFile]), browserId: "other-browser", saveTime: EARLIER });
-    drive.addFile("attachment-unsafe", readSample("svg-renamed.png"));
+    drive.addFile("test-attachment-unsafe", readSample("svg-renamed.png"));
     await page.openWith();
     await page.clickDriveButton();
     await page.openAttachments();
@@ -90,7 +122,7 @@ test("when something goes wrong", async t => {
     await page.checkEqual("an unsafe file from Drive is not opened or stored",
         [await page.count("#attachmentList a"), await page.storedFileIds()], [0, []]);
     await page.pressKey("Escape");
-    drive.addFile("attachment-late", readSample("silence.mp3"));
+    drive.addFile("test-attachment-late", readSample("silence.mp3"));
     await page.openAttachments();
     await page.waitFor(() => document.querySelector("#attachmentList audio"));
     await page.check("a file is found once the other browser has uploaded it", true);
@@ -123,6 +155,17 @@ test("when something goes wrong", async t => {
     await page.addFiles("scan.webp");
     await page.waitForDriveSync();
     await page.checkEqual("adding a file reconnects and uploads it", drive.attachmentNames().length, 6);
+
+    await page.run(() => { localStorage.gdriveTokenExpiresAt = "2020-01-01T00:00:00.000Z"; });
+    await page.reload();
+    await page.run(() => { fakeGoogle.answer = "close"; });
+    await page.clickDriveButton();
+    await page.checkEqual("after closing Google's popup, the user can still reconnect",
+        await page.run(() => [getGDriveState(), document.getElementById("gdriveBtn").disabled]), ["expired", false]);
+    await page.run(() => { fakeGoogle.answer = "deny"; });
+    await page.clickDriveButton();
+    await page.checkEqual("not giving access disconnects",
+        await page.run(() => [getGDriveState(), localStorage.getItem("gat"), gdriveAttachmentFiles]), ["disconnected", null, null]);
 
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });

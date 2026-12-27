@@ -8,7 +8,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 
 - Project is hosted at git@github.com:adevine/practice-roulette.git
 - Project is deployed through Github Pages. Every commit and push to main results in a new deployment. A sister repo, adevine.github.io, is the root project for the Github Pages account. Note that project uses a CNAME of www.alexdevine.com, so when this repo is deployed it becomes accessible at https://www.alexdevine.com/practice-roulette.
-- It only contains static content. The whole app is in a single page, index.html, which should contain simple, easy-to-read HTML, basic Javascript and CSS. manifest.webmanifest and service-worker.js make it installable as an app.
+- It only contains static content. The whole app is in a single page, index.html, which should contain simple, easy-to-read HTML, basic Javascript and CSS. Only the code that is shared with a sister project has its own file, `google-drive.js`. manifest.webmanifest and service-worker.js make it installable as an app.
 - Song lists are saved in the browser's localStorage, and attached files in IndexedDB. Users can also connect their Google Drive, and then both are synced with it. This only uses the client-side library https://accounts.google.com/gsi/client, so no server is needed, and a very narrow scope, https://www.googleapis.com/auth/drive.appdata, which only gives access to the app's own hidden folder.
 - The privacy policy is privacy-practiceroulette.html in the adevine.github.io repo. Update it if the app starts storing or sending anything new.
 
@@ -21,7 +21,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 - No special dashes anywhere (i.e. endash or emdash). Just use hyphens instead.
 - Files that shouldn't be on the website (tests and these notes) are listed in `_config.yml`.
 - **Any new file the page needs must be added to `FILES` in service-worker.js**, or it won't work offline.
-- **Keep `google-drive.js` the same in this project and in practice-log.** It will have the generic code for connecting to Google Drive, and is being built in practice-log first. Once this app uses it too, make every change to it in both, and run the tests of both. Anything that is only for one app belongs in that app's index.html. Until then, that code is still in index.html here ("Google Drive: connection"), so check whether a fix is needed in practice-log too.
+- **Keep `google-drive.js` the same in this project and in practice-log.** It has the generic code for connecting to Google Drive. Make every change to it in both, and run the tests of both. Anything that is only for one app belongs in that app's index.html. The same goes for `tests/fake-google.js`. A test in practice-log fails if they differ.
 - Browser storage is shared with the sister apps. localStorage, IndexedDB and the Cache API belong to the whole origin (https://www.alexdevine.com), not to a path, so /violin-tuner/ and /call-and-response/ see the same data. Therefore:
     - Prefix all NEW storage names with `practiceRoulette`, e.g. a localStorage key `practiceRoulette.someKey`. A few older keys have no prefix, and stay as they are.
     - Never clear storage wholesale (e.g. `localStorage.clear()`), as that would delete the other apps' data too.
@@ -44,7 +44,6 @@ In progress: nothing at the moment.
 
 Ideas for later:
 
-- Switch to the shared `google-drive.js` from practice-log, once it works there. Keep the names in localStorage, or users have to connect again.
 - Video playalongs (e.g. MP4 and MOV). Phone videos can reach 100 MB in a minute or two, and not all browsers play every format.
 - MusicXML or Guitar Pro files, which would need a new library to display.
 - Clean up files that no song refers to any more, e.g. after the Drive lists replaced the local ones.
