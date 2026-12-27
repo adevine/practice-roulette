@@ -21,6 +21,7 @@ Practice Roulette is a static website, hosted on Github Pages, which allows a us
 - No special dashes anywhere (i.e. endash or emdash). Just use hyphens instead.
 - Files that shouldn't be on the website (tests and these notes) are listed in `_config.yml`.
 - **Any new file the page needs must be added to `FILES` in service-worker.js**, or it won't work offline.
+- **Keep `google-drive.js` the same in this project and in practice-log.** It will have the generic code for connecting to Google Drive, and is being built in practice-log first. Once this app uses it too, make every change to it in both, and run the tests of both. Anything that is only for one app belongs in that app's index.html. Until then, that code is still in index.html here ("Google Drive: connection"), so check whether a fix is needed in practice-log too.
 - Browser storage is shared with the sister apps. localStorage, IndexedDB and the Cache API belong to the whole origin (https://www.alexdevine.com), not to a path, so /violin-tuner/ and /call-and-response/ see the same data. Therefore:
     - Prefix all NEW storage names with `practiceRoulette`, e.g. a localStorage key `practiceRoulette.someKey`. A few older keys have no prefix, and stay as they are.
     - Never clear storage wholesale (e.g. `localStorage.clear()`), as that would delete the other apps' data too.
@@ -43,6 +44,7 @@ In progress: nothing at the moment.
 
 Ideas for later:
 
+- Switch to the shared `google-drive.js` from practice-log, once it works there. Keep the names in localStorage, or users have to connect again.
 - Video playalongs (e.g. MP4 and MOV). Phone videos can reach 100 MB in a minute or two, and not all browsers play every format.
 - MusicXML or Guitar Pro files, which would need a new library to display.
 - Clean up files that no song refers to any more, e.g. after the Drive lists replaced the local ones.
