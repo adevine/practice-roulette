@@ -23,6 +23,7 @@ const FILES = [
     "images/icon-192.png",
     "images/icon-512.png",
     "images/apple-touch-icon.png",
+    "images/google-drive.png",
     "media/bell-notification-933.wav"
 ];
 

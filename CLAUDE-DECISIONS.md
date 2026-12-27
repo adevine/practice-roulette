@@ -37,8 +37,9 @@ Connecting:
 
 - The code is in google-drive.js, which is shared with practice-log. The names of the access token in localStorage (`gat` and `gdriveTokenExpiresAt`) must stay as they are, or users have to connect again.
 - `getGDriveState` says 'notReady' until Google's script is loaded, even if there is a token that works. So after opening the app offline, nothing is saved to Drive before the lists there and here have been compared.
-
 - On localhost, all files in Drive have `test-` before their names (`getDriveFileName`). The live website uses the same hidden folder, so testing could otherwise change or delete the real data of the same Google account. This includes attached files, as a browser that once synced the real lists has the same attachment ids. Disconnecting isn't separate: it ends the access for the live website too.
+- Google's rules (https://developers.google.com/workspace/drive/api/guides/branding) don't require showing the Drive logo, but if it's shown, it may only be resized, and a button with it needs a tooltip. images/google-drive.png is their official file from 2026. The button is always white, as the green part of the logo is hard to see on the green header, and a white square behind only the logo looked odd.
+- The button's state is shown by its text and a green or orange dot. A "!" to reconnect would be too severe, as that happens by itself when something is changed. That clicking it disconnects is only in the tooltip, but it asks first.
 
 Song lists:
 

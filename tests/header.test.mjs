@@ -27,6 +27,7 @@ test("the header fits on every screen size", async t => {
         "connected": { gat: "test-token", gdriveTokenExpiresAt: "2099-01-01T00:00:00.000Z" },
         "needs to reconnect": { gat: "test-token", gdriveTokenExpiresAt: "2020-01-01T00:00:00.000Z" }
     };
+    const buttons = []; // the text and the color of the dot for each
     for (const [connection, savedData] of Object.entries(connections)) {
         await page.openWith(savedData);
         const problems = [];
@@ -46,5 +47,12 @@ test("the header fits on every screen size", async t => {
             }
         }
         await page.checkEqual(connection, problems, []);
+        buttons.push(await page.run(() => {
+            const button = document.getElementById("gdriveBtn");
+            const dot = getComputedStyle(button, "::before");
+            return [button.textContent.trim(), dot.content === "none" ? null : dot.backgroundColor];
+        }));
     }
+    await page.checkEqual("the button shows the state with its text and a dot", buttons,
+        [["Connect to", null], ["Syncing with", "rgb(76, 175, 80)"], ["Reconnect to", "rgb(255, 152, 0)"]]);
 });
