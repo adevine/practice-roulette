@@ -20,7 +20,7 @@ function getDriveFileName(baseName, hostName = location.hostname) {
 // - clientId: the app's client id from the Google Cloud console
 // - tokenKey and tokenExpiresAtKey: the names for saving the access token in localStorage, and when it expires. Some people
 //   advise against saving it there, but that is generally bad advice, see
-//   https://pragmaticwebsecurity.com/articles/oauthoidc/localstorage-xss.htm, and the token gives very little access
+//   https://pragmaticwebsecurity.com/articles/oauthoidc/localstorage-xss.html, and the token gives very little access
 // - onChange: called whenever getState() or getScriptState() may return something else
 // - onConnected: called each time Google gives a new token, so when the user connects or reconnects. That's the time to sync.
 function createGoogleDrive({ clientId, tokenKey, tokenExpiresAtKey, onChange, onConnected = () => {} }) {
