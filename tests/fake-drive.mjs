@@ -9,18 +9,19 @@ const PAUSE_MS = 500; // how long requests take when the fake Drive is slow
 // Starts the fake Drive, and returns an object for looking at its files and for making it misbehave
 export async function startFakeDrive() {
     let nextId = 1;
-    const uploads = new Map(); // uploads that were started but not finished: { name, parents } by upload id
+    const uploads = new Map(); // uploads that were started but not finished: { fileId, name, parents } by upload id
 
     const drive = {
-        files: new Map(), // each { name, parents, contents, type }, by Drive file id
+        files: new Map(), // each { name, parents, contents, type, createdTime }, by Drive file id
         requests: [],     // what was asked for so far, e.g. "download test-attachment-123"
-        isFull: false,    // when true, uploads fail because there's no space left
+        isFull: false,    // when true, uploading new files fails because there's no space left
         isBroken: false,  // when true, every request fails
         isSlow: false,    // when true, every request takes a while
+        isTransferSlow: false, // when true, only sending and receiving the contents of files does
         pageSize: 1000,   // the most files returned in one page of the file list
 
         addFile(name, contents, id = `file${nextId++}`) {
-            drive.files.set(id, { name, contents: Buffer.from(contents) });
+            drive.files.set(id, { name, contents: Buffer.from(contents), createdTime: new Date(1.7e12 + nextId * 1000).toISOString() });
             return id;
         },
         // Replaces songs.json, as if it was saved by another browser (or this one, depending on the browserId)
@@ -53,7 +54,8 @@ export async function startFakeDrive() {
         for await (const chunk of request) {
             chunks.push(chunk);
         }
-        if (drive.isSlow) {
+        const isTransfer = request.url.startsWith("/upload-contents") || request.url.includes("alt=media");
+        if (drive.isSlow || (drive.isTransferSlow && isTransfer)) {
             await new Promise(resolve => setTimeout(resolve, PAUSE_MS));
         }
         const { status = 200, body = "" } = handleRequest(request, response, Buffer.concat(chunks));
@@ -78,49 +80,45 @@ export async function startFakeDrive() {
         }
         if (url.pathname === "/upload-contents") {
             // second half of a resumable upload. Like the real Drive, this needs no access token.
-            const { name, parents } = uploads.get(url.searchParams.get("id"));
-            const id = `file${nextId++}`;
-            drive.files.set(id, { name, parents, contents: body, type: request.headers["content-type"] });
+            const { fileId: existingId, name, parents } = uploads.get(url.searchParams.get("id"));
+            const type = request.headers["content-type"];
+            if (existingId) {
+                if (!drive.files.has(existingId)) {
+                    return { status: 404 };
+                }
+                Object.assign(drive.files.get(existingId), { contents: body, type });
+                drive.requests.push(`update ${name}`);
+                return { body: { id: existingId } };
+            }
+            const id = drive.addFile(name, body);
+            Object.assign(drive.files.get(id), { parents, type });
             drive.requests.push(`upload ${name}`);
             return { body: { id } };
         }
         if (!request.headers.authorization?.startsWith("Bearer test-token")) { // the fake Google adds a number
             return { status: 401 };
         }
+        if (fileId && !file) {
+            return { status: 404 };
+        }
         if (uploadType === "resumable") {
-            if (drive.isFull) {
+            if (drive.isFull && !fileId) {
                 return { status: 403, body: { error: { errors: [{ reason: "storageQuotaExceeded" }] } } };
             }
             const id = String(nextId++);
-            uploads.set(id, JSON.parse(body));
+            uploads.set(id, fileId ? { fileId, name: file.name } : JSON.parse(body));
             response.setHeader("Location", `${drive.url}/upload-contents?id=${id}`);
             return {};
-        }
-        if (uploadType === "multipart") {
-            // only used to create songs.json. The form data has its details first, and then its contents.
-            const text = body.toString();
-            const json = text.slice(text.lastIndexOf('{"lists"'), text.lastIndexOf("}") + 1);
-            const { name } = JSON.parse(text.match(/{"name":.*}/)[0]);
-            drive.requests.push(`create ${name}`);
-            return { body: { id: drive.addFile(name, json) } };
         }
         if (!fileId) {
             // the list of files, in pages, where the page token is simply the position to continue from
             const searchedName = url.searchParams.get("q")?.match(/name='(.*?)'/)[1]; // the page only ever searches by name
             const start = Number(url.searchParams.get("pageToken") ?? 0);
             const end = start + drive.pageSize;
-            const files = [...drive.files].map(([id, { name }]) => ({ id, name }))
+            const files = [...drive.files].map(([id, { name, createdTime }]) => ({ id, name, createdTime }))
                 .filter(({ name }) => !searchedName || name === searchedName);
             drive.requests.push("list");
             return { body: { files: files.slice(start, end), nextPageToken: end < files.length ? String(end) : undefined } };
-        }
-        if (!file) {
-            return { status: 404 };
-        }
-        if (request.method === "PATCH") {
-            file.contents = body;
-            drive.requests.push(`update ${file.name}`);
-            return { body: { id: fileId } };
         }
         if (request.method === "DELETE") {
             drive.files.delete(fileId);

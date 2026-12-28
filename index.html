@@ -2787,13 +2787,7 @@
             const fileId = await findDriveFileId();
             if (!fileId) return { lists: null, browserId: null, saveTime: null };
 
-            const response = await fetch(
-                `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
-                { headers: { Authorization: `Bearer ${drive.getToken()}` } }
-            );
-            if (!response.ok) throw new Error(`Drive read failed: ${response.status}`);
-
-            const data = await response.json();
+            const data = await (await drive.readFile(fileId)).json();
             if (Array.isArray(data.lists) && data.lists.length > 0) {
                 upgradeOldSongs(data.lists);
                 return { lists: data.lists, browserId: data.browserId, saveTime: data.saveTime };
@@ -2808,17 +2802,14 @@
             throw new Error('Unrecognized song data in Drive file');
         }
 
-        // Returns the id of songs.json in Drive's hidden app data folder, or null if it doesn't exist yet
+        // Returns the id of songs.json in Drive's hidden app data folder, or null if it doesn't exist yet. If there are
+        // several, it's the first one that Drive lists. Don't use drive.findFiles for this, as it returns the oldest first,
+        // so users with several files could suddenly get old song lists.
         async function findDriveFileId() {
             if (gdriveFileId) return gdriveFileId;
 
             const q = encodeURIComponent(`name='${GDRIVE_FILE_NAME}' and trashed=false`);
-            const response = await fetch(
-                `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)`,
-                { headers: { Authorization: `Bearer ${drive.getToken()}` } }
-            );
-            if (!response.ok) throw new Error(`Drive list failed: ${response.status}`);
-
+            const response = await drive.request(`${GOOGLE_DRIVE_FILES_URL}?spaces=appDataFolder&q=${q}&fields=files(id)`);
             const data = await response.json();
             gdriveFileId = (data.files && data.files.length > 0) ? data.files[0].id : null;
             return gdriveFileId;
@@ -2837,48 +2828,15 @@
             if (getGDriveState() !== 'connected') {
                 return;
             }
-            const accessToken = drive.getToken();
 
             try {
                 // we save all of the song lists, browserId and saveTime to Drive - this helps deal with consistency
-                const content = JSON.stringify({ lists, browserId, saveTime });
+                const contents = new Blob([JSON.stringify({ lists, browserId, saveTime })], { type: 'application/json' });
                 const fileId = await findDriveFileId();
-
-                if (fileId) {
-                    // Update the existing file's content.
-                    console.debug(`Updating GDrive file to save ${lists.length} song lists`);
-                    const response = await fetch(
-                        `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
-                        {
-                            method: 'PATCH',
-                            headers: {
-                                Authorization: `Bearer ${accessToken}`,
-                                'Content-Type': 'application/json',
-                            },
-                            body: content,
-                        }
-                    );
-                    if (!response.ok) throw new Error(`Drive update failed: ${response.status}`);
-                } else {
-                    // Create a new file in the hidden appDataFolder.
-                    console.debug(`Saving new GDrive file to save ${lists.length} song lists`);
-                    const metadata = { name: GDRIVE_FILE_NAME, parents: ['appDataFolder'] };
-                    const form = new FormData();
-                    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-                    form.append('media', new Blob([content], { type: 'application/json' }));
-
-                    const response = await fetch(
-                        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
-                        {
-                            method: 'POST',
-                            headers: { Authorization: `Bearer ${accessToken}` },
-                            body: form,
-                        }
-                    );
-                    if (!response.ok) throw new Error(`Drive create failed: ${response.status}`);
-
-                    const data = await response.json();
-                    gdriveFileId = data.id;
+                console.debug(`${fileId ? 'Updating' : 'Creating'} GDrive file to save ${lists.length} song lists`);
+                const { id } = await drive.saveFile(GDRIVE_FILE_NAME, contents, fileId);
+                if (!fileId) {
+                    gdriveFileId = id;
                 }
             } catch (e) {
                 console.warn('Failed to save to Google Drive:', e);
@@ -2942,23 +2900,6 @@
             }
         }
 
-        // Throws an error if Google Drive's response says that a request failed
-        async function checkDriveResponse(response) {
-            if (!response.ok) {
-                const error = new Error(`Drive request failed: ${response.status}`);
-                error.isDriveFull = response.status === 403 && (await response.text()).includes('storageQuotaExceeded');
-                throw error;
-            }
-        }
-
-        // Sends a request to Google Drive with the access token, and returns the response. Throws an error if it failed.
-        async function requestDrive(url, options = {}) {
-            const headers = { ...options.headers, Authorization: `Bearer ${drive.getToken()}` };
-            const response = await fetch(url, { ...options, headers });
-            await checkDriveResponse(response);
-            return response;
-        }
-
         // Gets the list of attached files saved in Drive into gdriveAttachmentFiles. This is everything in the app data
         // folder, so it includes songs.json too, which does no harm.
         async function loadDriveAttachmentFiles() {
@@ -2966,7 +2907,7 @@
             let pageToken = '';
             do {
                 // Drive returns long lists in several pages
-                const response = await requestDrive('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder' +
+                const response = await drive.request(`${GOOGLE_DRIVE_FILES_URL}?spaces=appDataFolder` +
                     `&fields=nextPageToken,files(id,name)&pageSize=1000&pageToken=${encodeURIComponent(pageToken)}`);
                 const data = await response.json();
                 files.push(...data.files);
@@ -2983,21 +2924,10 @@
                 return; // e.g. added in another browser, which hasn't uploaded it yet
             }
 
-            // Drive's "resumable" upload is the only kind that allows files over 5 MB. The first request sends the file's
-            // name, and returns the address to upload the contents to.
             const name = getAttachmentFileName(attachment.id);
-            const startResponse = await requestDrive('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, parents: ['appDataFolder'] })
-            });
-            const uploadResponse = await fetch(startResponse.headers.get('Location'), {
-                method: 'PUT',
-                body: new Blob([storedFile.contents], { type: storedFile.mimeType })
-            });
-            await checkDriveResponse(uploadResponse);
-
-            const { id } = await uploadResponse.json();
+            const contents = new Blob([storedFile.contents], { type: storedFile.mimeType });
+            // without a time limit, as large files can take many minutes on a slow connection
+            const { id } = await drive.saveFile(name, contents, null, { signal: null });
             gdriveAttachmentFiles?.push({ id, name }); // null if the user disconnected in the meantime
             updateAttachmentDetails();
         }
@@ -3017,7 +2947,8 @@
                 return null;
             }
 
-            const response = await requestDrive(`https://www.googleapis.com/drive/v3/files/${driveFile.id}?alt=media`);
+            // without a time limit, as large files can take many minutes on a slow connection
+            const response = await drive.readFile(driveFile.id, { signal: null });
             const contents = await response.arrayBuffer();
             // SECURITY: detect the type from the contents again, instead of trusting what the song lists say. M4A files can't
             // be recognized without their name, which isn't saved.
@@ -3058,7 +2989,7 @@
                 // the attachment can be back in use if the user chose to replace the lists here with the ones from Drive
                 if (!getAllFileAttachments().some(({ id }) => id === attachmentId)) {
                     for (const driveFile of findDriveAttachmentFiles(attachmentId)) {
-                        await requestDrive(`https://www.googleapis.com/drive/v3/files/${driveFile.id}`, { method: 'DELETE' });
+                        await drive.deleteFile(driveFile.id);
                         gdriveAttachmentFiles = gdriveAttachmentFiles?.filter(file => file !== driveFile) ?? null;
                     }
                 }

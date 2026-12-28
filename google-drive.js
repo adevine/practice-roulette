@@ -184,14 +184,15 @@ function createGoogleDrive({ clientId, tokenKey, tokenExpiresAtKey, onChange, on
         return files.sort((a, b) => Date.parse(a.createdTime) - Date.parse(b.createdTime) || (a.id < b.id ? -1 : 1));
     }
 
-    // returns the response for the contents of a file, e.g. for its text()
-    function readFile(id) {
-        return request(`${GOOGLE_DRIVE_FILES_URL}/${id}?alt=media`);
+    // Returns the response for the contents of a file, e.g. for its text(). The options are those of fetch(). For large files, use
+    // { signal: null } to have no time limit.
+    function readFile(id, options = {}) {
+        return request(`${GOOGLE_DRIVE_FILES_URL}/${id}?alt=media`, options);
     }
 
     // Saves a file in the app's hidden folder. With an id, this replaces the contents of that file, and otherwise it makes a new one.
-    // The contents are a Blob. Returns its { id, md5Checksum }.
-    async function saveFile(name, contents, id = null) {
+    // The contents are a Blob. The options are for sending them, see readFile(). Returns its { id, md5Checksum }.
+    async function saveFile(name, contents, id = null, options = {}) {
         // A "resumable" upload is the only kind that allows more than 5 MB. The first request returns the address for the contents. If
         // the second one is interrupted, the old contents stay.
         const startResponse = await request(`${GOOGLE_DRIVE_UPLOAD_URL}${id ? `/${id}` : ''}?uploadType=resumable&fields=id,md5Checksum`, {
@@ -201,6 +202,7 @@ function createGoogleDrive({ clientId, tokenKey, tokenExpiresAtKey, onChange, on
         });
         const uploadResponse = await checkResponse(await fetch(startResponse.headers.get('Location'), {
             signal: AbortSignal.timeout?.(REQUEST_TIMEOUT),
+            ...options,
             method: 'PUT',
             body: contents
         }));

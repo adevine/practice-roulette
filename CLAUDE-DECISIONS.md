@@ -44,6 +44,7 @@ Connecting:
 Song lists:
 
 - They are saved in Drive as `songs.json`, with `{ lists, browserId, saveTime }`. The older `{ songs, browserId, saveTime }` is still read. Contents that aren't recognized are never overwritten.
+- If there are several files named `songs.json`, use the first one that Drive lists, as the app always has. `drive.findFiles` returns the oldest first, so using that could give those users old song lists.
 - When comparing lists (`songListsHaveSameContent`), ignore list and song ids, as browsers that migrated separately have different ones.
 
 Attached files:
@@ -53,7 +54,7 @@ Attached files:
 - It must never run before the song lists are loaded, as they decide which files are in use. Google's script finishes loading before `window.onload`, so don't call it as soon as `drive` says that the script is loaded.
 - **A Drive file is only deleted when the user deletes its attachment**, never just because no song refers to it, as another browser's lists may still do so. Deleting is permanent, as files in the app data folder can't go to the trash.
 - Ids of deleted attachments wait in `practiceRoulette.pendingDriveDeletes` until the next sync, which skips any that are in use again (e.g. because the user chose the lists from Drive).
-- Uploads use Drive's resumable upload type, as the others only allow files up to 5 MB.
+- Uploading and downloading them has no time limit (`{ signal: null }`), unlike all other requests in google-drive.js, as 100 MB can take longer than its two minutes.
 - A file is downloaded when it's first needed (`getFileUrl`), then kept in this browser. Its type is detected again from its contents.
 - Disconnecting revokes the app's access, but Google keeps the app data folder (tested by hand).
 

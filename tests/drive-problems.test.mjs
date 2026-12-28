@@ -169,3 +169,55 @@ test("when something goes wrong", async t => {
 
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });
+
+test("large files on a slow connection", async t => {
+    const page = await openBrowser(t, { hasDrive: true });
+    const { drive } = page;
+    // Requests to Drive normally have a time limit of two minutes, see google-drive.js. Here it's shorter than a transfer takes.
+    const shortenTimeLimit = () => page.run(() => {
+        const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout = () => realTimeout(250);
+    });
+    await page.openWith({ songLists: makeSongLists() });
+    await page.clickDriveButton();
+    await shortenTimeLimit();
+    await page.openAttachments();
+    drive.isTransferSlow = true;
+    await page.addFiles("silence.mp3");
+    await page.waitForDriveSync();
+    // the fake Drive keeps the file even if the page stopped waiting, so check what the page says
+    const details = await page.allTexts(".attachment-details");
+    await page.check("uploading them has no time limit", details[0].endsWith(", saved to Google Drive"), details);
+
+    drive.isTransferSlow = false;
+    await page.openWith(); // another browser
+    await page.clickDriveButton();
+    await shortenTimeLimit();
+    drive.isTransferSlow = true;
+    await page.openAttachments();
+    await sleep(1000); // twice as long as the fake Drive takes
+    await page.checkEqual("and neither has downloading them", [await page.count("#attachmentList audio"), (await page.storedFileIds()).length], [1, 1]);
+
+    await page.checkEqual("there are no errors in the page", page.errors, []);
+});
+
+test("when Google doesn't accept the token any more", async t => {
+    const page = await openBrowser(t, { hasDrive: true });
+    const { drive } = page;
+    await page.openWith({ songLists: makeSongLists(), saveTime: EARLIER });
+    await page.clickDriveButton();
+    await page.openAttachments();
+    await page.run(() => { localStorage.gat = "refused-token"; }); // e.g. because access was removed in the Google account
+    await page.addFiles("page.png");
+    await page.waitForDriveSync();
+    await page.checkEqual("the user has to reconnect", await page.run(() => [getGDriveState(), document.getElementById("gdriveBtn").className]),
+        ["expired", "gdrive-expired"]);
+    await page.check("and the panel says so", (await page.text("#fileStorageNote")).includes("once it is reconnected"));
+    await page.checkEqual("nothing was saved to Drive", [drive.attachmentNames(), drive.getSongs().lists[0].songs[0].attachments], [[], []]);
+    await page.pressKey("Escape");
+
+    await page.clickDriveButton();
+    await page.checkEqual("reconnecting saves everything", [drive.attachmentNames().length, drive.getSongs().lists], [1, await page.savedLists()]);
+    await page.checkEqual("without asking anything", page.dialogs, []);
+    await page.checkEqual("there are no errors in the page", page.errors, []);
+});

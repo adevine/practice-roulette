@@ -47,6 +47,40 @@ test("song lists", async t => {
     await page.checkEqual("there are no errors in the page", page.errors, []);
 });
 
+test("the file with the song lists", async t => {
+    const page = await openBrowser(t, { hasDrive: true });
+    const { drive } = page;
+    const songFiles = () => [...drive.files].filter(([, { name }]) => name === "test-songs.json");
+    const songRequests = () => drive.requests.filter(request => request.endsWith("load test-songs.json") || request.startsWith("update"));
+
+    await page.openWith({ songLists: makeSongLists() });
+    await page.clickDriveButton();
+    const [[id, file]] = songFiles();
+    await page.checkEqual("is created in the hidden app data folder, as JSON", [file.parents, file.type], [["appDataFolder"], "application/json"]);
+    await page.checkEqual("with the right data", [Object.keys(drive.getSongs()), drive.getSongs().lists],
+        [["lists", "browserId", "saveTime"], await page.savedLists()]);
+
+    await page.run(() => { songLists[0].name = "Caf\u00e9"; persistSongLists(); });
+    await page.waitForDriveSync();
+    await page.checkEqual("later changes replace its contents", [songFiles().map(([id]) => id), drive.getSongs().lists[0].name], [[id], "Caf\u00e9"]);
+    await page.checkEqual("with one save each", songRequests(), ["upload test-songs.json", "update test-songs.json"]);
+
+    // two browsers can create the file at the same time. The app keeps using the one that Drive lists first, even if it's newer.
+    const makeData = name => JSON.stringify({ lists: [{ id: name, name, songs: [] }], browserId: "other-browser", saveTime: LATER });
+    drive.files.clear();
+    const firstId = drive.addFile("test-songs.json", makeData("Listed first"));
+    const olderId = drive.addFile("test-songs.json", makeData("Older"));
+    drive.files.get(olderId).createdTime = "2020-01-01T00:00:00.000Z";
+    await page.openWith();
+    await page.clickDriveButton();
+    await page.checkEqual("if there are several, the first one in Drive's list is read", (await page.savedLists())[0].name, "Listed first");
+    await page.run(() => { songLists[0].name = "Changed"; persistSongLists(); });
+    await page.waitForDriveSync();
+    await page.checkEqual("and saved", [firstId, olderId].map(id => JSON.parse(drive.files.get(id).contents).lists[0].name), ["Changed", "Older"]);
+
+    await page.checkEqual("there are no errors in the page", page.errors, []);
+});
+
 test("uploading and downloading files", async t => {
     const page = await openBrowser(t, { hasDrive: true });
     const { drive } = page;
@@ -77,7 +111,7 @@ test("uploading and downloading files", async t => {
         (await attachmentDetails(page)).every(details => details.endsWith("MB, saved to Google Drive")), await attachmentDetails(page));
     await page.check("without redrawing the panel, which would stop audio", await page.run(() => player.isConnected));
 
-    const uploadCount = () => drive.requests.filter(request => request.startsWith("upload")).length;
+    const uploadCount = () => drive.requests.filter(request => request.startsWith("upload test-attachment")).length;
     await page.reload();
     await page.waitForDriveSync();
     await page.checkEqual("each file is uploaded only once", uploadCount(), 4);
