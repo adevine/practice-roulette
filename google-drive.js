@@ -8,6 +8,9 @@ const GOOGLE_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 // only gives access to the app's own hidden folder, and not to any of the user's files
 const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const TOKEN_MARGIN = 60 * 1000; // in milliseconds. A token that ends sooner than this counts as expired already.
+const GOOGLE_DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const GOOGLE_DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
+const REQUEST_TIMEOUT = 2 * 60 * 1000; // in milliseconds, so that an app doesn't wait forever for a request that got stuck
 
 // Returns the name to use for a file in Google Drive. While testing on this computer it's another one, e.g. "test-songs.json", as
 // the live website uses the same hidden folder, and a test must never change real data. Use this for every file, without exception.
@@ -146,6 +149,69 @@ function createGoogleDrive({ clientId, tokenKey, tokenExpiresAtKey, onChange, on
         localStorage.removeItem(tokenExpiresAtKey);
     }
 
+    // Sends a request to Google Drive with the access token, and returns the response. Throws an error if it failed, with its
+    // status, and with isDriveFull if there is no space left. If Google doesn't accept the token any more, it counts as expired.
+    async function request(url, options = {}) {
+        const token = getToken();
+        const response = await fetch(url, {
+            signal: AbortSignal.timeout?.(REQUEST_TIMEOUT), // older browsers don't have this
+            ...options,
+            headers: { ...options.headers, Authorization: `Bearer ${token}` }
+        });
+        if (response.status === 401 && token !== null && token === getToken()) {
+            localStorage.removeItem(tokenExpiresAtKey);
+            onChange();
+        }
+        return checkResponse(response);
+    }
+
+    async function checkResponse(response) {
+        if (!response.ok) {
+            const error = new Error(`Google Drive request failed: ${response.status}`);
+            error.status = response.status;
+            error.isDriveFull = response.status === 403 && (await response.text()).includes('storageQuotaExceeded');
+            throw error;
+        }
+        return response;
+    }
+
+    // Finds the files with the given name in the app's hidden folder, each { id, md5Checksum, createdTime }, the oldest first.
+    // There can be more than one, as Drive allows files with the same name, e.g. if two devices saved it at the same time.
+    async function findFiles(name) {
+        const query = encodeURIComponent(`name='${name}' and trashed=false`);
+        const response = await request(`${GOOGLE_DRIVE_FILES_URL}?spaces=appDataFolder&q=${query}&fields=files(id,md5Checksum,createdTime)`);
+        const { files } = await response.json();
+        return files.sort((a, b) => Date.parse(a.createdTime) - Date.parse(b.createdTime) || (a.id < b.id ? -1 : 1));
+    }
+
+    // returns the response for the contents of a file, e.g. for its text()
+    function readFile(id) {
+        return request(`${GOOGLE_DRIVE_FILES_URL}/${id}?alt=media`);
+    }
+
+    // Saves a file in the app's hidden folder. With an id, this replaces the contents of that file, and otherwise it makes a new one.
+    // The contents are a Blob. Returns its { id, md5Checksum }.
+    async function saveFile(name, contents, id = null) {
+        // A "resumable" upload is the only kind that allows more than 5 MB. The first request returns the address for the contents. If
+        // the second one is interrupted, the old contents stay.
+        const startResponse = await request(`${GOOGLE_DRIVE_UPLOAD_URL}${id ? `/${id}` : ''}?uploadType=resumable&fields=id,md5Checksum`, {
+            method: id ? 'PATCH' : 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(id ? {} : { name, parents: ['appDataFolder'] })
+        });
+        const uploadResponse = await checkResponse(await fetch(startResponse.headers.get('Location'), {
+            signal: AbortSignal.timeout?.(REQUEST_TIMEOUT),
+            method: 'PUT',
+            body: contents
+        }));
+        return uploadResponse.json();
+    }
+
+    // deletes a file for good, as files in the hidden folder can't be moved to the trash
+    async function deleteFile(id) {
+        await request(`${GOOGLE_DRIVE_FILES_URL}/${id}`, { method: 'DELETE' });
+    }
+
     // when the user connects or disconnects in another browser tab
     window.addEventListener('storage', event => {
         if (event.key === tokenKey || event.key === tokenExpiresAtKey) {
@@ -153,5 +219,5 @@ function createGoogleDrive({ clientId, tokenKey, tokenExpiresAtKey, onChange, on
         }
     });
 
-    return { getState, getToken, getScriptState, loadScript, connect, disconnect };
+    return { getState, getToken, getScriptState, loadScript, connect, disconnect, request, findFiles, readFile, saveFile, deleteFile };
 }
