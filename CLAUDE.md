@@ -44,6 +44,7 @@ In progress: nothing at the moment.
 
 Ideas for later:
 
+- Spaced repetition as a central concept of the app, instead of picking each song independently of earlier picks. Songs practiced recently would be less likely to come up again, which also avoids the same song being picked several times in a row. It would need a practice history for each song, kept between app starts, and probably a way to say how well it went.
 - Video playalongs (e.g. MP4 and MOV). Phone videos can reach 100 MB in a minute or two, and not all browsers play every format.
 - MusicXML or Guitar Pro files, which would need a new library to display.
 - Clean up files that no song refers to any more, e.g. after the Drive lists replaced the local ones.
