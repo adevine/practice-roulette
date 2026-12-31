@@ -398,6 +398,7 @@
 
         /* ── Attachments panel for a song ────────────────────────────────── */
         #attachmentsDialog,
+        #reorderDialog,
         #exportDialog {
             width: 500px;
             max-width: 90vw;
@@ -409,10 +410,12 @@
             color: #333;
         }
         #attachmentsDialog::backdrop,
+        #reorderDialog::backdrop,
         #exportDialog::backdrop {
             background-color: rgba(0, 0, 0, 0.4);
         }
         #attachmentsDialog h2,
+        #reorderDialog h2,
         #exportDialog h2 {
             margin: 0 0 15px;
             font-size: 1.2em;
@@ -473,6 +476,52 @@
         }
         .add-attachment-btn:hover {
             background-color: var(--green-hover);
+        }
+
+        /* ── Panel for changing the order of the song lists ──────────────── */
+        #reorderDialog {
+            width: 400px;
+        }
+        #reorderList {
+            list-style: none;
+            margin: 0 0 15px;
+            padding: 0;
+            /* if there are many lists, only they scroll, so that the buttons below stay on the screen */
+            max-height: 55vh;
+            overflow-y: auto;
+        }
+        #reorderList li {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 5px;
+            border-bottom: 1px solid #ddd;
+            overflow-wrap: anywhere; /* lets very long list names wrap */
+            -webkit-user-select: none; /* for Safari */
+            user-select: none; /* stops dragging from selecting text */
+        }
+        #reorderList li.dragging {
+            background-color: #e3f0fa;
+        }
+        .drag-handle {
+            flex-shrink: 0;
+            width: 40px;
+            padding: 8px 0;
+            background-color: transparent;
+            color: #666;
+            font-size: 20px;
+            line-height: 1;
+            cursor: grab;
+            touch-action: none; /* dragging it with a finger moves the list, instead of scrolling */
+        }
+        .drag-handle:focus-visible {
+            outline-offset: -2px; /* keeps the outline inside the scrolling area, which would cut it off */
+        }
+        .dragging .drag-handle {
+            cursor: grabbing;
+        }
+        #cancelReorderBtn {
+            color: #666;
         }
 
         /* ── Question whether to include files in an export ──────────────── */
@@ -683,7 +732,7 @@
             Click "What should I practice now?" to randomly pick a song based on the priority.<br/>
             Use the song list dropdown to keep separate lists of songs, and ⇄ to move a song to another list.<br/>
             Use <svg class="paperclip-icon" role="img" aria-label="the paperclip"><use href="#paperclip"></use></svg> to attach links, sheet music or audio files to a song.<br/>
-            Use the ⋯ menu to add, rename or delete song lists, and to export or import them.<br/>
+            Use the ⋯ menu to add, rename, delete or reorder song lists, and to export or import them.<br/>
             To install Practice Roulette as an app, use your browser's menu, or in Safari its Share button.<br/>
             On iPhones and iPads, and with Safari on a Mac, the app starts with an empty song list. To bring your songs over, sync both to Google Drive, or export your lists here and import them in the app.
         </p>
@@ -703,6 +752,7 @@
                     <button id="renameListBtn" onclick="renameCurrentList()">Rename</button>
                     <button id="deleteListBtn" onclick="deleteCurrentList()">Delete</button>
                     <hr>
+                    <button id="reorderListsBtn" onclick="openReorderDialog()">Reorder lists</button>
                     <button id="exportBtn" onclick="exportAllLists()" title="Download all song lists, e.g. for a spreadsheet program or another browser">Export all lists</button>
                     <button id="importBtn" onclick="document.getElementById('importPicker').click()" title="Add or replace song lists from an exported CSV or zip file">Import lists</button>
                 </div>
@@ -774,6 +824,18 @@
         <div class="dialog-buttons">
             <button id="addFileBtn" class="add-attachment-btn" onclick="document.getElementById('filePicker').click()">Add file</button>
             <button class="list-btn" onclick="closeAttachments()">Close</button>
+        </div>
+    </dialog>
+
+    <!-- panel for changing the order of the song lists (see openReorderDialog) -->
+    <dialog id="reorderDialog" aria-labelledby="reorderHeading">
+        <h2 id="reorderHeading">Reorder lists</h2>
+        <ul id="reorderList">
+            <!-- The names of the lists will be added dynamically here -->
+        </ul>
+        <div class="dialog-buttons">
+            <button id="cancelReorderBtn" class="outlined-btn" onclick="closeReorderDialog()">Cancel</button>
+            <button id="saveReorderBtn" class="list-btn" onclick="saveListOrder()">Done</button>
         </div>
     </dialog>
 
@@ -1007,6 +1069,10 @@
 
         // Replaces the options in the song list dropdown with the current lists, and selects the current list
         function renderListSelector() {
+            // the lists may have changed, e.g. when a Google Drive sync finishes in the background, so the panel for
+            // reordering them would be out of date
+            closeReorderDialog();
+
             const select = document.getElementById("listSelect");
             select.innerHTML = "";
             songLists.forEach(list => {
@@ -1023,6 +1089,7 @@
             const deleteButton = document.getElementById("deleteListBtn");
             deleteButton.disabled = songLists.length === 1;
             deleteButton.title = deleteButton.disabled ? "You can't delete your only song list" : "";
+            document.getElementById("reorderListsBtn").disabled = songLists.length === 1;
 
             // the move control in each song row lists the other lists, so it needs updating too
             document.getElementById("songTable").classList.toggle("single-list", songLists.length === 1);
@@ -1142,6 +1209,100 @@
                 closeListMenu();
             }
         });
+
+        // ── Reordering the lists ─────────────────────────────────────────────
+        // "Reorder lists" in the menu opens a panel where the lists can be dragged into another order, or moved with the
+        // arrow keys. Nothing changes until the user clicks "Done".
+
+        // Called by "Reorder lists" in the menu
+        function openReorderDialog() {
+            document.getElementById("reorderList").replaceChildren(...songLists.map(createReorderRow));
+            document.getElementById("reorderDialog").showModal();
+        }
+
+        function closeReorderDialog() {
+            document.getElementById("reorderDialog").close();
+        }
+
+        // Returns a row for the given list, with a handle for moving it
+        function createReorderRow(list) {
+            const row = document.createElement("li");
+            row.dataset.listId = list.id;
+
+            const handle = document.createElement("button");
+            handle.className = "drag-handle";
+            handle.textContent = "≡";
+            handle.title = "Drag to move this list, or use the up and down arrow keys";
+            handle.setAttribute("aria-label", `Move "${list.name}" with the up and down arrow keys`);
+
+            // these events work the same for a mouse, finger or pen. After setPointerCapture, the handle gets all of them
+            // until the button or finger is released, wherever the pointer is.
+            handle.addEventListener("pointerdown", event => {
+                handle.setPointerCapture(event.pointerId);
+                row.classList.add("dragging");
+            });
+            handle.addEventListener("pointermove", event => {
+                if (handle.hasPointerCapture(event.pointerId)) {
+                    dragReorderRow(row, event.clientY);
+                }
+            });
+            handle.addEventListener("lostpointercapture", () => row.classList.remove("dragging"));
+            handle.addEventListener("keydown", event => moveReorderRowWithKey(row, event));
+
+            const name = document.createElement("span");
+            name.textContent = list.name;
+            row.append(handle, name);
+            return row;
+        }
+
+        // Moves a row to where the pointer is, given the pointer's distance from the top of the window. This moves the
+        // rows around it instead of the row itself, as the browser stops the dragging if the row is taken out of the page.
+        function dragReorderRow(row, pointerY) {
+            const rows = [...row.parentElement.children];
+            const index = rows.indexOf(row);
+            const getMiddle = otherRow => {
+                const { top, height } = otherRow.getBoundingClientRect();
+                return top + height / 2;
+            };
+            const rowsToMoveDown = rows.slice(0, index).filter(otherRow => getMiddle(otherRow) > pointerY);
+            const rowsToMoveUp = rows.slice(index + 1).filter(otherRow => getMiddle(otherRow) < pointerY);
+            if (rowsToMoveDown.length > 0 || rowsToMoveUp.length > 0) {
+                row.after(...rowsToMoveDown);
+                row.before(...rowsToMoveUp);
+                row.scrollIntoView({ block: "nearest" });
+            }
+        }
+
+        // Moves a row one place up or down with the arrow keys. As above, it's the other row that is moved, which also
+        // keeps the focus on the handle.
+        function moveReorderRowWithKey(row, event) {
+            const { previousElementSibling: rowAbove, nextElementSibling: rowBelow } = row;
+            if (event.key === "ArrowUp" && rowAbove) {
+                row.after(rowAbove);
+            } else if (event.key === "ArrowDown" && rowBelow) {
+                row.before(rowBelow);
+            } else {
+                return;
+            }
+            event.preventDefault(); // these keys would also scroll
+            row.scrollIntoView({ block: "nearest" });
+        }
+
+        // Called by "Done": puts the song lists in the order shown in the panel
+        function saveListOrder() {
+            closeReorderDialog();
+            const listIds = [...document.querySelectorAll("#reorderList li")].map(row => row.dataset.listId);
+            if (songLists.every((list, index) => list.id === listIds[index])) {
+                return; // nothing was moved
+            }
+
+            songLists.sort((a, b) => listIds.indexOf(a.id) - listIds.indexOf(b.id));
+            // save only once, as in createNewList
+            if (!savePendingEdits()) {
+                persistSongLists();
+            }
+            renderListSelector();
+        }
 
         // ── Song table ───────────────────────────────────────────────────────
         // The rows of songs for the current list: drawing, adding, removing, moving and saving them.

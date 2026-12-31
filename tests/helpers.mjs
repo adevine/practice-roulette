@@ -224,6 +224,23 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
             await sleep(50);
         },
 
+        // Drags the middle of one element to the middle of another, with several matches as in click
+        async drag(selector, fromIndex, toIndex) {
+            const [from, to] = await page.run((selector, ...indexes) => indexes.map(index => {
+                const { x, y, width, height } = document.querySelectorAll(selector)[index].getBoundingClientRect();
+                return { x: x + width / 2, y: y + height / 2 };
+            }), selector, fromIndex, toIndex);
+            // go slightly past the middle, in the same direction
+            const end = { x: to.x, y: to.y + 3 * Math.sign(to.y - from.y) };
+            const halfway = { x: (from.x + end.x) / 2, y: (from.y + end.y) / 2 };
+            await send("Input.dispatchMouseEvent", { type: "mousePressed", ...from, button: "left", clickCount: 1 });
+            for (const position of [halfway, end]) {
+                await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...position, button: "left", buttons: 1 });
+            }
+            await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...end, button: "left", clickCount: 1 });
+            await sleep(50);
+        },
+
         // Opens the "..." menu next to the song list dropdown, and clicks one of its items
         async clickInListMenu(selector) {
             await page.click("#listMenu summary");
@@ -234,7 +251,7 @@ export async function openBrowser(test, { hasDrive = false } = {}) {
         type: text => send("Input.insertText", { text }),
 
         async pressKey(key) {
-            const keyCode = { Enter: 13, Escape: 27 }[key];
+            const keyCode = { Enter: 13, Escape: 27, ArrowUp: 38, ArrowDown: 40 }[key];
             const params = { key, code: key, windowsVirtualKeyCode: keyCode };
             await send("Input.dispatchKeyEvent", { type: "keyDown", ...params, text: key === "Enter" ? "\r" : undefined });
             await send("Input.dispatchKeyEvent", { type: "keyUp", ...params });

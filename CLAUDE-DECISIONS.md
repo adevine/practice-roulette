@@ -8,6 +8,7 @@ Decisions that aren't obvious from the code, by feature. The ground rules are in
 - `currentListId` is stored per browser, and is NOT synced to Drive.
 - Data from older versions is migrated when loaded: the single `songs` array becomes "Default Song List", and songs without ids or attachments get them. This deliberately doesn't change the save time, as the songs themselves haven't changed.
 - List names are trimmed, and must be unique (ignoring case).
+- The order of `songLists` is the order in the dropdown, exports and Drive. It's changed in a panel opened from the "..." menu, by dragging or with the arrow keys. Up and down buttons in each row would be simpler, but the row moves away from under the pointer after every click. While dragging, move the other rows instead of the dragged one, as taking that out of the page ends the drag.
 - Edits in the song table are saved after a delay. Save them before switching lists, or they end up in the wrong list. When deleting a list, discard them.
 - Saving rebuilds the songs from the table, so each row keeps its song's id and attachments. A row with a blank name is dropped, unless its song has attachments. Then the last saved name is kept.
 - Save to Drive only once per action, as two quick saves can arrive out of order.
